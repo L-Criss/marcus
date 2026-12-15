@@ -1,0 +1,55 @@
+# Ignorar modelos pesados y checkpoints de ML
+ml/models/*
+!ml/models/.gitkeep
+
+# Ignorar outputs de Jupyter Notebooks pesados
+notebooks/.ipynb_checkpoints/
+
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# Entornos virtuales
+.venv/
+venv/
+env/
+
+# Variables de entorno
+.env
+.env.*
+!.env.example
+
+# IDE
+.vscode/
+.idea/
+
+# Sistema operativo
+.DS_Store
+Thumbs.db
+Zone.Identifier
+
+# Logs
+*.log
+
+# Modelos y archivos generados
+*.pt
+*.pth
+*.onnx
+*.safetensors
+
+# Node
+node_modules/
+dist/
+build/
+
+# Archivos temporales
+*.tmp
+
+docker-compose.yml
+estructura_proyecto.txt
+estructura.txt
+ollamaError.txt

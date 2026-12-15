@@ -1,0 +1,21 @@
+#backend/requirements/dev.txt
+
+Django
+djangorestframework
+django-environ
+pydantic
+# Base de Datos Transaccional y Vectorial
+psycopg2-binary
+pgvector
+celery
+redis
+transformers
+sentence-transformers
+torch
+qdrant-client
+ollama
+numpy
+pandas
+scikit-learn
+gunicorn
+requests
