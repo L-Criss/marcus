@@ -1,0 +1,25 @@
+# backend/.importlinter
+[importlinter]
+root_packages =
+    apps
+    ml_services
+    shared
+
+[importlinter:contract:1]
+name = Independencia de modelos ORM entre dominios
+type = independence
+modules =
+    apps.catalog_service.models
+    apps.knowledge_service.models
+    apps.intelligence_service.models
+    apps.pricing_service.models
+    apps.learning_service.models
+
+[importlinter:contract:2]
+name = Shared y ML Services no dependen de apps de negocio
+type = forbidden
+source_modules =
+    shared
+    ml_services
+forbidden_modules =
+    apps

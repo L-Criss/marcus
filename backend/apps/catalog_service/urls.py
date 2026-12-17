@@ -1,10 +1,11 @@
 # backend/apps/catalog_service/urls.py
 from django.urls import path
-from .api import MaterialCreateAPI, BulkMaterialCreateAPI
+from .api import MaterialListCreateAPI, MaterialDetailUpdateAPI, BulkMaterialCreateAPI
 
 app_name = "catalog_service"
 
 urlpatterns = [
-    path("materials/", MaterialCreateAPI.as_view(), name="material-create"),
-    path("materials/bulk/", BulkMaterialCreateAPI.as_view(), name="material-bulk-create"), # <-- NUEVO
+    path("materials/", MaterialListCreateAPI.as_view(), name="material-list-create"),
+    path("materials/<int:material_id>/", MaterialDetailUpdateAPI.as_view(), name="material-detail-update"),
+    path("materials/bulk/", BulkMaterialCreateAPI.as_view(), name="material-bulk-create"),
 ]

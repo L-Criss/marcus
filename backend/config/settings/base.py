@@ -3,18 +3,15 @@ import os
 from pathlib import Path
 import environ
 
-# /backend/config/settings/base.py -> tres niveles arriba es /backend/
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 
 env = environ.Env()
-# Leer el archivo .env desde la raíz del backend
 environ.Env.read_env(os.path.join(BASE_DIR, '.env'))
 
 SECRET_KEY = env('SECRET_KEY', default='django-insecure-default')
 DEBUG = env.bool('DEBUG', default=False)
 ALLOWED_HOSTS = env.list('ALLOWED_HOSTS', default=['localhost', '127.0.0.1'])
 
-# Registro estricto del Monolito Modular
 INSTALLED_APPS = [
     'django.contrib.admin',
     'django.contrib.auth',
@@ -22,26 +19,24 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
-    
+    'django.contrib.postgres',
+
     # Librerías de Terceros
     'rest_framework',
-    
-    # Módulos Lógicos del Negocio Industrial
-    #'apps.shared',
+    'corsheaders',
+
+    # Dominios del Monolito Modular MARCUS
     'apps.knowledge_service',
     'apps.catalog_service',
     'apps.intelligence_service',
     'apps.pricing_service',
     'apps.analytics_service',
     'apps.learning_service',
-    
-    'apps.search_service',
-    'apps.auth_service',
-    'apps.notification_service',
 ]
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    'corsheaders.middleware.CorsMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -71,12 +66,21 @@ TEMPLATES = [
 WSGI_APPLICATION = 'config.wsgi.application'
 ASGI_APPLICATION = 'config.asgi.application'
 
-# Configuración de Base de Datos unificada compatible con pgvector
 DATABASES = {
-    'default': env.db('DATABASE_URL')
+    'default': env.db('DATABASE_URL', default='postgres://postgres:postgres@localhost:5432/marcus_db')
 }
 
-# Validación de contraseñas
+CACHES = {
+    'default': {
+        'BACKEND': 'django_redis.cache.RedisCache',
+        'LOCATION': env('REDIS_URL', default='redis://localhost:6379/1'),
+        'OPTIONS': {
+            'CLIENT_CLASS': 'django_redis.client.DefaultClient',
+        },
+        'KEY_PREFIX': 'marcus',
+    }
+}
+
 AUTH_PASSWORD_VALIDATORS = [
     {'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator'},
     {'NAME': 'django.contrib.auth.password_validation.MinimumLengthValidator'},
@@ -84,25 +88,43 @@ AUTH_PASSWORD_VALIDATORS = [
     {'NAME': 'django.contrib.auth.password_validation.NumericPasswordValidator'},
 ]
 
-# Internacionalización Industrial
 LANGUAGE_CODE = 'es-co'
-TIME_ZONE = 'America/Bogota' # O tu zona horaria local
+TIME_ZONE = 'America/Bogota'
 USE_I18N = True
 USE_TZ = True
 
-# Archivos Estáticos
 STATIC_URL = 'static/'
 STATIC_ROOT = os.path.join(BASE_DIR, 'staticfiles')
+MEDIA_URL = 'media/'
+MEDIA_ROOT = os.path.join(BASE_DIR, 'media')
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
-# REST Framework Configuración Core
 REST_FRAMEWORK = {
     'DEFAULT_RENDERER_CLASSES': [
         'rest_framework.renderers.JSONRenderer',
-        'rest_framework.renderers.BrowsableAPIRenderer', # Activo para desarrollo
+        'rest_framework.renderers.BrowsableAPIRenderer',
     ],
+    'EXCEPTION_HANDLER': 'shared.exception_handler.marcus_exception_handler',
 }
 
-# Puntos de enlace de la IA (Consumidos por ml_services)
-OLLAMA_API_URL = env('OLLAMA_API_URL')
+# Configuración de Motores de Inteligencia Artificial
+OLLAMA_API_URL = env('OLLAMA_API_URL', default='http://localhost:11434/api/generate')
+OLLAMA_MODEL_NAME = env('OLLAMA_MODEL_NAME', default='qwen2.5:3b-industrial')
+BGE_M3_API_URL = env('BGE_M3_API_URL', default='http://localhost:8080/embed')
+BGE_RERANKER_API_URL = env('BGE_RERANKER_API_URL', default='http://localhost:8081/rerank')
+GLINER_API_URL = env('GLINER_API_URL', default='http://localhost:8082/extract')
+
+ML_HTTP_TIMEOUT_SECONDS = env.int('ML_HTTP_TIMEOUT_SECONDS', default=10)
+ML_BATCH_TIMEOUT_SECONDS = env.int('ML_BATCH_TIMEOUT_SECONDS', default=45)
+
+
+# variables de celery
+CELERY_BROKER_URL = env("CELERY_BROKER_URL", default=env("REDIS_URL", default="redis://localhost:6379/1"))
+CELERY_RESULT_BACKEND = CELERY_BROKER_URL
+CELERY_ACCEPT_CONTENT = ["json"]
+CELERY_TASK_SERIALIZER = "json"
+CELERY_RESULT_SERIALIZER = "json"
+CELERY_TIMEZONE = TIME_ZONE
+
+BOM_ASYNC_THRESHOLD = env.int("BOM_ASYNC_THRESHOLD", default=50)

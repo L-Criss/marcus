@@ -1,3 +1,4 @@
+#infrastructure/docker/frontend/Dockerfile
 FROM node:22-alpine
 WORKDIR /app
 # Copiamos únicamente package.json y package-lock.json

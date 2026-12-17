@@ -16,15 +16,24 @@ Including another URLconf
     1. Import the include() function: from django.urls import include, path
     2. Add a URL to urlpatterns:  path('blog/', include('blog.urls'))
 """
+# backend/config/urls.py
 from django.contrib import admin
 from django.urls import path, include
 
 urlpatterns = [
-    path('admin/', admin.site.urls),
-    path('api/v1/search/', include('apps.search_service.urls')),
-    path('api/v1/catalog/', include('apps.catalog_service.urls')),
-    
-    path("api/intelligence/", include("apps.intelligence_service.urls")),
-    path("api/pricing/", include("apps.pricing_service.urls")),
-    path("api/analytics/", include("apps.analytics_service.urls")),
+    path("admin/", admin.site.urls),
+
+    # Endpoints v1 estandarizados
+    path("api/v1/catalog/", include("apps.catalog_service.urls")),
+    path("api/v1/knowledge/", include("apps.knowledge_service.urls")),
+    path("api/v1/intelligence/", include("apps.intelligence_service.urls")),
+    path("api/v1/pricing/", include("apps.pricing_service.urls")),
+    path("api/v1/learning/", include("apps.learning_service.urls")),
+    path("api/v1/analytics/", include("apps.analytics_service.urls")),
+
+    # Alias de compatibilidad hacia intelligence
+    path("api/v1/search/", include(("apps.intelligence_service.urls", "intelligence_service"), namespace="search_v1_alias")),
+    path("api/intelligence/", include(("apps.intelligence_service.urls", "intelligence_service"), namespace="intelligence_legacy")),
+    path("api/pricing/", include(("apps.pricing_service.urls", "pricing_service"), namespace="pricing_legacy")),
+    path("api/analytics/", include(("apps.analytics_service.urls", "analytics_service"), namespace="analytics_legacy")),
 ]

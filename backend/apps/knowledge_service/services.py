@@ -52,6 +52,7 @@ class KnowledgeService:
         text = re.sub(r'\bRTJ\b', r'RING TYPE JOINT', text)
 
         # 5. Materiales Comunes
+        text = re.sub(r'\bSS\s*(\d+)\b', r'STAINLESS STEEL \1', text)
         text = re.sub(r'\bCS\b', r'CARBON STEEL', text)
         text = re.sub(r'\bSS\b', r'STAINLESS STEEL', text)
 
