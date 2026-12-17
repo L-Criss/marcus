@@ -17,7 +17,8 @@ COPY backend/requirements /app/requirements
 
 RUN pip install --upgrade pip
 
-RUN pip install -r requirements/dev.txt
+RUN pip install --no-cache-dir --upgrade pip && \
+    pip install --no-cache-dir -r requirements/dev.txt
 
 COPY backend /app
 
