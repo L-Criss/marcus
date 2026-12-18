@@ -6,6 +6,8 @@ djangorestframework
 django-environ
 pydantic>=2.0
 django-cors-headers>=4.4.0
+PyYAML>=6.0.2,<7.0
+mlflow>=2.16,<3.0
 
 # Base de Datos Transaccional, Vectorial y Caché
 psycopg2-binary

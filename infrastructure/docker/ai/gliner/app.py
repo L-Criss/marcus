@@ -1,4 +1,4 @@
-#infrastructure/docker/gliner/app.py
+# infrastructure/docker/ai/gliner/app.py
 import os
 from typing import List, Dict, Any
 from fastapi import FastAPI
@@ -8,7 +8,8 @@ from gliner import GLiNER
 app = FastAPI(title="MARCUS GLiNER NER Service")
 
 MODEL_ID = os.getenv("GLINER_MODEL_ID", "urchade/gliner_multi-v2.1")
-model = GLiNER.from_pretrained(MODEL_ID)
+MODEL_REVISION = os.getenv("GLINER_MODEL_REVISION", "main")
+model = GLiNER.from_pretrained(MODEL_ID, revision=MODEL_REVISION)
 
 
 class ExtractRequest(BaseModel):
@@ -19,7 +20,11 @@ class ExtractRequest(BaseModel):
 
 @app.get("/health")
 def health() -> Dict[str, str]:
-    return {"status": "ok", "model": MODEL_ID}
+    return {
+        "status": "ok",
+        "model": MODEL_ID,
+        "revision": MODEL_REVISION,
+    }
 
 
 @app.post("/extract")

@@ -1,0 +1,217 @@
+# ai_models.yml
+# Fuente única de verdad (Single Source of Truth) para la selección y configuración
+# de modelos de IA en MARCUS.
+# Tras modificar este archivo, ejecuta:
+#   python scripts/select_model.py
+# Esto valida compatibilidad y regenera automáticamente .env.models.
+
+version: "1.0"
+
+# Dimensión vectorial actual del esquema PostgreSQL (pgvector) en catalog_materials y knowledge_categories.
+# Si seleccionas un modelo de embeddings con una dimensión distinta, select_model.py bloqueará
+# el cambio silencioso hasta que gestiones la migración correspondiente o uses --allow-dim-change.
+database:
+  vector_dimensions: 1024
+
+# Selección activa de modelos por componente
+active_profile:
+  embeddings: bge_m3
+  reranker: bge_reranker_v2
+  ner: gliner_multi_v21
+  llm: qwen25_3b_industrial
+
+# Catálogo de modelos disponibles
+models:
+  embeddings:
+    bge_m3:
+      model_id: "BAAI/bge-m3"
+      revision: "main"
+      task: "embeddings"
+      adapter: "tei_embeddings"
+      adapter_version: "1.0"
+      runtime: "tei"
+      image: "ghcr.io/huggingface/text-embeddings-inference:cpu-1.6"
+      local_image: null
+      dockerfile: null
+      host: "tei_embeddings"
+      internal_port: 80
+      host_port: 8080
+      endpoint_path: "/embed"
+      dimensions: 1024
+      query_prefix: ""
+      document_prefix: ""
+      hardware: "cpu"
+      resources:
+        memory_limit: "4g"
+      contract:
+        request: '{"inputs": "string | list[string]"}'
+        response: "list[list[float]]"
+      env: {}
+
+    e5_small:
+      model_id: "intfloat/multilingual-e5-small"
+      revision: "main"
+      task: "embeddings"
+      adapter: "tei_embeddings"
+      adapter_version: "1.0"
+      runtime: "tei"
+      image: "ghcr.io/huggingface/text-embeddings-inference:cpu-1.6"
+      local_image: null
+      dockerfile: null
+      host: "tei_embeddings"
+      internal_port: 80
+      host_port: 8080
+      endpoint_path: "/embed"
+      dimensions: 384
+      query_prefix: "query: "
+      document_prefix: "passage: "
+      hardware: "cpu"
+      resources:
+        memory_limit: "2g"
+      contract:
+        request: '{"inputs": "string | list[string]"}'
+        response: "list[list[float]]"
+      env: {}
+
+  reranker:
+    bge_reranker_v2:
+      model_id: "BAAI/bge-reranker-v2-m3"
+      revision: "main"
+      task: "reranker"
+      adapter: "tei_reranker"
+      adapter_version: "1.0"
+      runtime: "tei"
+      image: "ghcr.io/huggingface/text-embeddings-inference:cpu-1.6"
+      local_image: null
+      dockerfile: null
+      host: "tei_reranker"
+      internal_port: 80
+      host_port: 8081
+      endpoint_path: "/rerank"
+      hardware: "cpu"
+      resources:
+        memory_limit: "4g"
+      contract:
+        request: '{"query": "string", "texts": "list[string]"}'
+        response: 'list[{"index": int, "score": float}]'
+      env: {}
+
+    bge_reranker_base_light:
+      model_id: "BAAI/bge-reranker-base"
+      revision: "main"
+      task: "reranker"
+      adapter: "tei_reranker"
+      adapter_version: "1.0"
+      runtime: "tei"
+      image: "ghcr.io/huggingface/text-embeddings-inference:cpu-1.6"
+      local_image: null
+      dockerfile: null
+      host: "tei_reranker"
+      internal_port: 80
+      host_port: 8081
+      endpoint_path: "/rerank"
+      hardware: "cpu"
+      resources:
+        memory_limit: "2g"
+      contract:
+        request: '{"query": "string", "texts": "list[string]"}'
+        response: 'list[{"index": int, "score": float}]'
+      env: {}
+
+  ner:
+    gliner_multi_v21:
+      model_id: "urchade/gliner_multi-v2.1"
+      revision: "main"
+      task: "ner"
+      adapter: "gliner_http"
+      adapter_version: "1.0"
+      runtime: "fastapi"
+      image: null
+      local_image: "marcus/gliner:multi-v2.1"
+      dockerfile: "infrastructure/docker/gliner/Dockerfile"
+      host: "gliner_ner"
+      internal_port: 8000
+      host_port: 8082
+      endpoint_path: "/extract"
+      hardware: "cpu"
+      resources:
+        memory_limit: "3g"
+      contract:
+        request: '{"text": "string", "labels": "list[string]", "threshold": float}'
+        response: '{"entities": [{"text": str, "label": str, "score": float}]}'
+      env:
+        GLINER_MODEL_ID: "urchade/gliner_multi-v2.1"
+
+    gliner_multi_small:
+      model_id: "urchade/gliner_small-v2.1"
+      revision: "main"
+      task: "ner"
+      adapter: "gliner_http"
+      adapter_version: "1.0"
+      runtime: "fastapi"
+      image: null
+      local_image: "marcus/gliner:small-v2.1"
+      dockerfile: "infrastructure/docker/gliner/Dockerfile"
+      host: "gliner_ner"
+      internal_port: 8000
+      host_port: 8082
+      endpoint_path: "/extract"
+      hardware: "cpu"
+      resources:
+        memory_limit: "2g"
+      contract:
+        request: '{"text": "string", "labels": "list[string]", "threshold": float}'
+        response: '{"entities": [{"text": str, "label": str, "score": float}]}'
+      env:
+        GLINER_MODEL_ID: "urchade/gliner_small-v2.1"
+
+  llm:
+    qwen25_3b_industrial:
+      model_id: "qwen2.5:3b-industrial"
+      base_model: "qwen2.5:3b"
+      revision: "latest"
+      task: "llm"
+      adapter: "ollama_http"
+      adapter_version: "1.0"
+      runtime: "ollama"
+      image: null
+      local_image: "marcus/ollama:qwen2.5-3b"
+      dockerfile: "infrastructure/docker/ollama/Dockerfile"
+      host: "ollama"
+      internal_port: 11434
+      host_port: 11434
+      endpoint_path: "/api/generate"
+      hardware: "cpu"
+      resources:
+        memory_limit: "6g"
+      contract:
+        request: '{"model": str, "prompt": str, "system": str, "stream": bool, "format": dict|str}'
+        response: '{"response": str}'
+      env:
+        OLLAMA_BASE_MODEL: "qwen2.5:3b"
+        OLLAMA_MODEL_NAME: "qwen2.5:3b-industrial"
+
+    qwen25_15b_light:
+      model_id: "qwen2.5:1.5b-industrial"
+      base_model: "qwen2.5:1.5b"
+      revision: "latest"
+      task: "llm"
+      adapter: "ollama_http"
+      adapter_version: "1.0"
+      runtime: "ollama"
+      image: null
+      local_image: "marcus/ollama:qwen2.5-1.5b"
+      dockerfile: "infrastructure/docker/ollama/Dockerfile"
+      host: "ollama"
+      internal_port: 11434
+      host_port: 11434
+      endpoint_path: "/api/generate"
+      hardware: "cpu"
+      resources:
+        memory_limit: "4g"
+      contract:
+        request: '{"model": str, "prompt": str, "system": str, "stream": bool, "format": dict|str}'
+        response: '{"response": str}'
+      env:
+        OLLAMA_BASE_MODEL: "qwen2.5:1.5b"
+        OLLAMA_MODEL_NAME: "qwen2.5:1.5b-industrial"

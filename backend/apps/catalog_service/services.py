@@ -35,8 +35,16 @@ class CatalogService:
             logger.debug("Error incrementando versión de caché del catálogo: %s", str(exc))
     
     @staticmethod
-    def _is_valid_embedding(vector: Optional[List[float]]) -> bool:
-        if not vector or len(vector) != 1024:
+    def _is_valid_embedding(vector: Optional[List[float]], expected_dim: Optional[int] = None) -> bool:
+        if not vector:
+            return False
+        if expected_dim is None:
+            try:
+                from ml_services.registry import ModelRegistry
+                expected_dim = ModelRegistry().get_model("embeddings").dimensions or 1024
+            except Exception:
+                expected_dim = 1024
+        if len(vector) != expected_dim:
             return False
         return len(set(vector[:16])) > 1
 

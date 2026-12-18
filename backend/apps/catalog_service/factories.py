@@ -2,7 +2,7 @@
 from apps.knowledge_service.services import KnowledgeService
 from apps.knowledge_service.repositories import KnowledgeRepository
 from apps.knowledge_service.selectors import KnowledgeSelector
-from ml_services.embeddings.bge_m3 import BGEM3EmbeddingService
+from ml_services.factory import MLServiceFactory
 from .repositories import MaterialRepository
 from .services import CatalogService
 
@@ -14,8 +14,9 @@ class CatalogFactory:
             repository=KnowledgeRepository(),
             selector=KnowledgeSelector(),
         )
+        ml_factory = MLServiceFactory()
         return CatalogService(
             repository=MaterialRepository(),
             knowledge_service=knowledge_service,
-            embedding_service=BGEM3EmbeddingService(),
+            embedding_service=ml_factory.build_embedding_service(),
         )

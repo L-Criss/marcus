@@ -19,7 +19,7 @@ from apps.knowledge_service.repositories import KnowledgeRepository
 from apps.knowledge_service.dtos import CategoryCreateDTO
 from apps.intelligence_service.services.session_service import MatchingSessionService
 from ml_services.clustering.dbscan_service import DBSCANEngine
-from ml_services.llm.qwen_service import QwenInferenceService
+from ml_services.factory import MLServiceFactory
 
 
 class LearningService:
@@ -27,7 +27,7 @@ class LearningService:
         self.repository = repository
         self.selector = selector
         self.dbscan_engine = DBSCANEngine()
-        self.llm_service = QwenInferenceService()
+        self.llm_service = MLServiceFactory().build_llm_service()
 
     @transaction.atomic
     def record_specialist_decision(self, dto: FeedbackSubmitDTO) -> Dict[str, Any]:

@@ -1,8 +1,5 @@
 # backend/apps/intelligence_service/factories.py
-from ml_services.llm.qwen_service import QwenInferenceService
-from ml_services.embeddings.bge_m3 import BGEM3EmbeddingService
-from ml_services.ner.gliner_service import GLiNERRemoteService
-from ml_services.reranker.bge_reranker import BGERerankerService
+from ml_services.factory import MLServiceFactory
 from apps.knowledge_service.services import KnowledgeService
 from apps.knowledge_service.repositories import KnowledgeRepository
 from apps.knowledge_service.selectors import KnowledgeSelector
@@ -20,11 +17,12 @@ class IntelligenceFactory:
             selector=KnowledgeSelector(),
         )
         pricing_service = PricingService(selector=PricingSelector())
+        ml_factory = MLServiceFactory()
         return IntelligenceOrchestrator(
-            llm_service=QwenInferenceService(),
-            embedding_service=BGEM3EmbeddingService(),
-            ner_service=GLiNERRemoteService(),
-            reranker_service=BGERerankerService(),
+            llm_service=ml_factory.build_llm_service(),
+            embedding_service=ml_factory.build_embedding_service(),
+            ner_service=ml_factory.build_ner_service(),
+            reranker_service=ml_factory.build_reranker_service(),
             knowledge_service=knowledge_service,
             material_selector=MaterialSelector(),
             pricing_service=pricing_service,

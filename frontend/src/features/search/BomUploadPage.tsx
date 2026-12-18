@@ -1,102 +1,693 @@
-import React, { useState } from 'react';
+// frontend/src/features/search/BomUploadPage.tsx
+import React, { useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import {
+  Check,
+  Eye,
+  FileSpreadsheet,
+  PlusCircle,
+  RefreshCw,
+  Sparkles,
+  Upload,
+} from "lucide-react";
+import { intelligenceService } from "../../services/intelligenceService";
+import { learningService } from "../../services/learningService";
+import type {
+  BomItemSummary,
+  BulkBomAsyncResponse,
+  BulkBomSyncResponse,
+  ScoredCandidateDTO,
+  SingleAnalyzeResponse,
+} from "../../types/marcus";
+import { DecisionStatusBadge } from "../../components/ui/StatusBadge";
+import { PricingBadge } from "../../components/ui/PricingBadge";
+import { ScoreBar } from "../../components/ui/ScoreBar";
+import {
+  CandidateDetailDrawer,
+} from "../../components/matching/CandidateDetailDrawer";
+import {
+  DecisionModal,
+  type DecisionIntent,
+} from "../../components/matching/DecisionModal";
 
-interface PreviewItem {
-  id: string;
-  description: string;
-  qty: string;
-}
+export default function BomUploadPage() {
+  const [searchParams] = useSearchParams();
+  const initialSessionId = searchParams.get("session");
 
-export const BomUploadPage: React.FC = () => {
-  const [fileName, setFileName] = useState('BOM_Proyecto_Final.xlsx');
-  const [progress, setProgress] = useState(75);
-  const [previewRows] = useState<PreviewItem[]>([
-    { id: '001', description: 'CODO DE ACERO AL CARBONO 90 DEG 2" SCH 40 ASTM A234 WPB', qty: '15 CND' },
-    { id: '002', description: 'FLANGE CUELLO SOLDABLE 2" ANSI 150 RF RF A105', qty: '8 PZA' },
-    { id: '003', description: 'EMPAQUETADURA GRAFITO CON INSERCION SS316 2" ESPESOR 1/8"', qty: '20 UN' },
-    { id: '004', description: 'PERNO ESPARRAGO 5/8" X 4" LARGO CON DOS TUERCAS PESADAS A193 BR7', qty: '64 UN' },
-  ]);
+  const [mode, setMode] = useState<"single" | "bulk">(
+    initialSessionId ? "bulk" : "single"
+  );
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files.length > 0) {
-      setFileName(e.target.files[0].name);
-      setProgress(100); // Forzar simulación completa
+  // Estado modo individual
+  const [rawDescription, setRawDescription] = useState("");
+  const [singleResult, setSingleResult] = useState<SingleAnalyzeResponse | null>(
+    null
+  );
+  const [singleLoading, setSingleLoading] = useState(false);
+
+  // Estado modo masivo BOM
+  const [file, setFile] = useState<File | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [bulkLoading, setBulkLoading] = useState(false);
+  const [sessionId, setSessionId] = useState<number | null>(
+    initialSessionId ? Number(initialSessionId) : null
+  );
+  const [sessionFilename, setSessionFilename] = useState<string | null>(null);
+  const [sessionStatus, setSessionStatus] = useState<string | null>(null);
+  const [bomItems, setBomItems] = useState<BomItemSummary[]>([]);
+
+  // Índice de candidato mostrado localmente por matching_item_id
+  const [candidateIndexMap, setCandidateIndexMap] = useState<
+    Record<number, number>
+  >({});
+
+  // Drawer y modal de decisión
+  const [drawerItem, setDrawerItem] = useState<BomItemSummary | null>(null);
+  const [decisionIntent, setDecisionIntent] = useState<DecisionIntent | null>(
+    null
+  );
+  const [submittingDecision, setSubmittingDecision] = useState(false);
+
+  const [error, setError] = useState<string | null>(null);
+  const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Cargar sesión existente si viene ?session=<id>
+  useEffect(() => {
+    if (!initialSessionId) return;
+    loadSessionDetail(Number(initialSessionId));
+  }, [initialSessionId]);
+
+  // Polling si una sesión masiva quedó en PROCESSING
+  useEffect(() => {
+    if (sessionStatus !== "PROCESSING" || !sessionId) return;
+    const interval = window.setInterval(() => {
+      intelligenceService
+        .getSessionDetail(sessionId)
+        .then((detail) => {
+          setSessionStatus(detail.estado);
+          setSessionFilename(detail.filename);
+          if (detail.estado !== "PROCESSING") {
+            setBomItems(detail.items);
+            setCandidateIndexMap({});
+          }
+        })
+        .catch(() => {
+          // reintenta en el siguiente ciclo
+        });
+    }, 3000);
+    return () => window.clearInterval(interval);
+  }, [sessionStatus, sessionId]);
+
+  const loadSessionDetail = async (id: number) => {
+    setBulkLoading(true);
+    setError(null);
+    try {
+      const detail = await intelligenceService.getSessionDetail(id);
+      setSessionId(detail.session_id);
+      setSessionFilename(detail.filename);
+      setSessionStatus(detail.estado);
+      setBomItems(detail.items);
+      setCandidateIndexMap({});
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Error cargando la sesión BOM."
+      );
+    } finally {
+      setBulkLoading(false);
     }
   };
 
+  const handleAnalyzeSingle = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (rawDescription.trim().length < 3) {
+      setError("Ingresa una descripción técnica de al menos 3 caracteres.");
+      return;
+    }
+    setSingleLoading(true);
+    setError(null);
+    setFeedbackBanner(null);
+    try {
+      const res = await intelligenceService.analyzeSingle(
+        rawDescription.trim(),
+        10
+      );
+      setSingleResult(res);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Error analizando la descripción."
+      );
+    } finally {
+      setSingleLoading(false);
+    }
+  };
+
+  const validateAndSelectFile = (selected: File | null) => {
+    setError(null);
+    if (!selected) {
+      setFile(null);
+      return;
+    }
+    const lower = selected.name.toLowerCase();
+    if (!lower.endsWith(".xlsx") && !lower.endsWith(".xls")) {
+      setError(
+        "Formato no soportado. El backend BOM acepta archivos Excel (.xlsx, .xls)."
+      );
+      setFile(null);
+      return;
+    }
+    setFile(selected);
+  };
+
+  const handleUploadBom = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!file) return;
+    setBulkLoading(true);
+    setError(null);
+    setFeedbackBanner(null);
+    try {
+      const res = await intelligenceService.uploadBomExcel(file);
+      if ("estado" in res && res.estado === "PROCESSING") {
+        const asyncRes = res as BulkBomAsyncResponse;
+        setSessionId(asyncRes.session_id);
+        setSessionFilename(asyncRes.filename);
+        setSessionStatus("PROCESSING");
+        setBomItems([]);
+        setFeedbackBanner(
+          `Sesión #${asyncRes.session_id} encolada (${asyncRes.total_items} ítems). Consultando estado automáticamente...`
+        );
+      } else {
+        const syncRes = res as BulkBomSyncResponse;
+        setSessionId(syncRes.session_id);
+        setSessionFilename(syncRes.filename);
+        setSessionStatus(syncRes.estado);
+        const normalizedItems: BomItemSummary[] = syncRes.items.map((it) => ({
+          matching_item_id: it.matching_item_id,
+          item_id: it.item_id,
+          input_text: it.input_text,
+          cantidad: it.cantidad,
+          categoria_identificada: it.categoria_identificada,
+          atributos_extraidos: it.atributos_extraidos,
+          estado_decision: it.estado_decision,
+          requiere_nuevo_codigo: it.requiere_nuevo_codigo,
+          candidates: [
+            ...(it.best_match ? [it.best_match] : []),
+            ...(it.other_candidates ?? []),
+          ],
+        }));
+        setBomItems(normalizedItems);
+        setCandidateIndexMap({});
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Error procesando archivo BOM."
+      );
+    } finally {
+      setBulkLoading(false);
+    }
+  };
+
+  // Avance local independiente por fila (sin llamar a la IA)
+  const handleNextCandidate = (item: BomItemSummary) => {
+    const current = candidateIndexMap[item.matching_item_id] ?? 0;
+    if (current + 1 >= item.candidates.length) return;
+    setCandidateIndexMap((prev) => ({
+      ...prev,
+      [item.matching_item_id]: current + 1,
+    }));
+  };
+
+  const openDecisionForCandidate = (
+    item: BomItemSummary,
+    candidate: ScoredCandidateDTO,
+    isTop1: boolean
+  ) => {
+    setDecisionIntent({
+      mode: isTop1 ? "ACCEPT" : "CORRECT",
+      matchingItemId: item.matching_item_id,
+      queryTexto: item.input_text,
+      categoriaSugerida: item.categoria_identificada,
+      atributosSugeridos: item.atributos_extraidos ?? {},
+      topCandidate: item.candidates[0] ?? null,
+      selectedCandidate: candidate,
+    });
+  };
+
+  const openDecisionForNewMaterial = (item: BomItemSummary) => {
+    setDecisionIntent({
+      mode: "NEW_MATERIAL",
+      matchingItemId: item.matching_item_id,
+      queryTexto: item.input_text,
+      categoriaSugerida: item.categoria_identificada,
+      atributosSugeridos: item.atributos_extraidos ?? {},
+      topCandidate: item.candidates[0] ?? null,
+      selectedCandidate: null,
+    });
+  };
+
+  const handleConfirmDecision = async (extra: {
+    nuevoCodigoProvisional?: string;
+    nuevaUnidad?: string;
+  }) => {
+    if (!decisionIntent) return;
+    setSubmittingDecision(true);
+    setError(null);
+    try {
+      const isNew = decisionIntent.mode === "NEW_MATERIAL";
+      const res = await learningService.submitFeedback({
+        matching_item_id: decisionIntent.matchingItemId ?? null,
+        query_texto: decisionIntent.queryTexto,
+        categoria_sugerida: decisionIntent.categoriaSugerida,
+        atributos_sugeridos: decisionIntent.atributosSugeridos,
+        material_sugerido_id: decisionIntent.topCandidate?.material_id ?? null,
+        material_seleccionado_id: isNew
+          ? null
+          : decisionIntent.selectedCandidate?.material_id ?? null,
+        crear_nuevo_material: isNew,
+        nuevo_codigo_provisional: extra.nuevoCodigoProvisional ?? null,
+        nueva_unidad: extra.nuevaUnidad ?? "UND",
+      });
+
+      setFeedbackBanner(
+        `Decisión registrada (${res.tipo_resolucion}) · Feedback #${res.feedback_id}.`
+      );
+
+      // Actualizar estado local solo tras confirmación del backend
+      if (decisionIntent.matchingItemId) {
+        const nextStatus = isNew ? "NEW_CODE_REQUIRED" : "MATCHED";
+        setBomItems((prev) =>
+          prev.map((it) =>
+            it.matching_item_id === decisionIntent.matchingItemId
+              ? {
+                  ...it,
+                  estado_decision: nextStatus,
+                  material_seleccionado_id: res.material_final_id,
+                }
+              : it
+          )
+        );
+        if (drawerItem?.matching_item_id === decisionIntent.matchingItemId) {
+          setDrawerItem((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  estado_decision: nextStatus,
+                  material_seleccionado_id: res.material_final_id,
+                }
+              : null
+          );
+        }
+      }
+
+      setDecisionIntent(null);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "No se pudo registrar la decisión en el backend."
+      );
+    } finally {
+      setSubmittingDecision(false);
+    }
+  };
+
+  const pendingCount = bomItems.filter(
+    (i) => i.estado_decision === "PENDING"
+  ).length;
+  const matchedCount = bomItems.filter(
+    (i) => i.estado_decision === "MATCHED"
+  ).length;
+  const newCodeCount = bomItems.filter(
+    (i) => i.estado_decision === "NEW_CODE_REQUIRED"
+  ).length;
+
   return (
-    <div className="fade-in">
-      <div className="page-header">
-        <h2>Procesamiento Masivo de Listas de Materiales (BOM)</h2>
-        <p>Estandarice requisiciones completas de ingeniería mediante cotejo semántico automatizado.</p>
+    <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+      <div className="tabs">
+        <button
+          type="button"
+          className={`tab-btn ${mode === "single" ? "active" : ""}`}
+          onClick={() => setMode("single")}
+        >
+          <Sparkles size={15} /> Matching Individual
+        </button>
+        <button
+          type="button"
+          className={`tab-btn ${mode === "bulk" ? "active" : ""}`}
+          onClick={() => setMode("bulk")}
+        >
+          <FileSpreadsheet size={15} /> Carga Masiva BOM
+        </button>
       </div>
 
-      <div className="workspace-layout">
-        {/* Panel Izquierdo de Configuración */}
-        <div className="panel-left">
-          <h3 style={{ fontSize: '16px', color: '#1e3a8a', marginBottom: '15px' }}>1. Cargar Archivo de Ingeniería</h3>
-          
-          <div className="upload-box" onClick={() => document.getElementById('file-upload-input')?.click()}>
-            <span style={{ fontSize: '32px' }}>📊</span>
-            <p style={{ fontSize: '14px', fontWeight: 'bold', marginTop: '10px', color: '#065f46' }}>Seleccionar Requisición Excel</p>
-            <p style={{ fontSize: '12px', color: '#64748b', marginTop: '4px' }}>o arrastre el archivo directamente aquí</p>
-            <input type="file" id="file-upload-input" style={{ display: 'none' }} accept=".xlsx, .xls, .csv" onChange={handleFileChange} />
-          </div>
+      {error && <div className="alert alert-error">{error}</div>}
+      {feedbackBanner && <div className="alert alert-success">{feedbackBanner}</div>}
 
-          <h4 style={{ fontSize: '13px', color: '#1e293b', fontWeight: 'bold' }}>Estructura requerida del documento:</h4>
-          <ul className="instructions-list">
-            <li>La primera columna debe contener el ítem o número correlativo.</li>
-            <li>La columna principal debe llamarse <strong>"Descripción Técnica"</strong>.</li>
-            <li>Opcional: incluir columnas de cantidad y unidad de medida.</li>
-          </ul>
+      {/* MODO INDIVIDUAL */}
+      {mode === "single" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <section className="panel">
+            <form onSubmit={handleAnalyzeSingle} style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+              <input
+                className="input"
+                style={{ flex: "1 1 320px" }}
+                value={rawDescription}
+                onChange={(e) => setRawDescription(e.target.value)}
+                placeholder='Ej: VALVULA COMPUERTA 2" CL150 RF ACERO CARBONO'
+              />
+              <button type="submit" className="btn btn-primary" disabled={singleLoading}>
+                <Sparkles size={15} />
+                {singleLoading ? "Analizando..." : "Analizar material"}
+              </button>
+            </form>
+          </section>
 
-          <div style={{ marginTop: '25px' }}>
-            <h4 style={{ fontSize: '13px', color: '#1e293b', fontWeight: 'bold', marginBottom: '5px' }}>Progreso del Análisis Vectorial:</h4>
-            <div className="progress-container">
-              <div className="progress-bar" style={{ width: `${progress}%` }}></div>
+          {singleResult && (
+            <>
+              <section className="panel">
+                <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
+                  <div>
+                    <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                      Descripción normalizada
+                    </div>
+                    <div className="mono" style={{ fontWeight: 600, marginTop: 2 }}>
+                      {singleResult.consulta_normalizada}
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                    <span className="badge badge-ai">
+                      Categoría: {singleResult.categoria_identificada}
+                    </span>
+                    <DecisionStatusBadge status={singleResult.estado_decision} />
+                  </div>
+                </div>
+                {Object.keys(singleResult.atributos_extraidos ?? {}).length > 0 && (
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 10 }}>
+                    {Object.entries(singleResult.atributos_extraidos).map(([k, v]) => (
+                      <span key={k} className="badge badge-info mono">
+                        {k}: {String(v)}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                {singleResult.resultados.map((cand, idx) => (
+                  <div
+                    key={cand.material_id}
+                    className="panel"
+                    style={{
+                      borderColor:
+                        idx === 0 ? "rgba(56, 189, 248, 0.55)" : "var(--border-color)",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 10,
+                    }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+                      <div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          <span className="badge badge-neutral">#{idx + 1}</span>
+                          <span className="mono" style={{ color: "var(--accent-primary)", fontWeight: 700 }}>
+                            {cand.codigo}
+                          </span>
+                          {idx === 0 && <span className="badge badge-info">Top-1</span>}
+                        </div>
+                        <div style={{ marginTop: 4, fontWeight: 500 }}>{cand.texto_breve}</div>
+                      </div>
+                      <div className="mono" style={{ fontSize: 22, fontWeight: 700, color: cand.final_score >= 0.72 ? "var(--status-success)" : "var(--status-warning)" }}>
+                        {cand.final_score.toFixed(3)}
+                      </div>
+                    </div>
+
+                    <div className="grid-2" style={{ gap: 10 }}>
+                      <ScoreBar label="Semántico" value={cand.semantic_score} accent="ai" />
+                      <ScoreBar label="Compatibilidad técnica" value={cand.attribute_score} />
+                      <ScoreBar label="Reranking" value={cand.rerank_score} accent="primary" />
+                      <ScoreBar label="Score final" value={cand.final_score} />
+                    </div>
+
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", borderTop: "1px solid var(--border-subtle)", paddingTop: 10 }}>
+                      <PricingBadge pricing={cand.pricing_info} />
+                      <button
+                        type="button"
+                        className="btn btn-success btn-sm"
+                        onClick={() =>
+                          setDecisionIntent({
+                            mode: idx === 0 ? "ACCEPT" : "CORRECT",
+                            queryTexto: singleResult.consulta,
+                            categoriaSugerida: singleResult.categoria_identificada,
+                            atributosSugeridos: singleResult.atributos_extraidos ?? {},
+                            topCandidate: singleResult.resultados[0] ?? null,
+                            selectedCandidate: cand,
+                          })
+                        }
+                      >
+                        <Check size={14} />
+                        {idx === 0 ? "Aceptar candidato" : "Seleccionar corrección"}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+
+                <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    onClick={() =>
+                      setDecisionIntent({
+                        mode: "NEW_MATERIAL",
+                        queryTexto: singleResult.consulta,
+                        categoriaSugerida: singleResult.categoria_identificada,
+                        atributosSugeridos: singleResult.atributos_extraidos ?? {},
+                        topCandidate: singleResult.resultados[0] ?? null,
+                        selectedCandidate: null,
+                      })
+                    }
+                  >
+                    <PlusCircle size={14} />
+                    Ninguno corresponde — Solicitar nuevo material
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* MODO MASIVO BOM */}
+      {mode === "bulk" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <section className="panel">
+            <form onSubmit={handleUploadBom} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div
+                className={`dropzone ${dragging ? "dragging" : ""}`}
+                onClick={() => fileInputRef.current?.click()}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragging(true);
+                }}
+                onDragLeave={() => setDragging(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragging(false);
+                  validateAndSelectFile(e.dataTransfer.files?.[0] ?? null);
+                }}
+              >
+                <Upload size={26} color="var(--accent-primary)" style={{ marginBottom: 8 }} />
+                <div style={{ fontWeight: 600 }}>
+                  {file ? file.name : "Arrastra tu archivo Excel BOM o haz clic para seleccionarlo"}
+                </div>
+                <div style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 4 }}>
+                  Formatos soportados: .xlsx, .xls ·{" "}
+                  {file ? `${(file.size / 1024).toFixed(1)} KB` : "Hasta 50 ítems síncrono, >50 asíncrono"}
+                </div>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".xlsx,.xls"
+                  hidden
+                  onChange={(e) => validateAndSelectFile(e.target.files?.[0] ?? null)}
+                />
+              </div>
+
+              <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                <button type="submit" className="btn btn-primary" disabled={!file || bulkLoading}>
+                  <FileSpreadsheet size={15} />
+                  {bulkLoading ? "Procesando BOM..." : "Procesar BOM"}
+                </button>
+              </div>
+            </form>
+          </section>
+
+          {sessionStatus === "PROCESSING" && (
+            <div className="alert alert-info">
+              Procesando sesión <strong>#{sessionId}</strong> ({sessionFilename}) en segundo plano...
             </div>
-            <div className="status-text">Procesando: {progress === 100 ? '100 de 100 filas validadas (100%)' : `75 de 100 filas validadas (${progress}%)`}</div>
-          </div>
+          )}
+
+          {bomItems.length > 0 && (
+            <>
+              <div className="grid-metrics">
+                <div className="panel">
+                  <div style={{ fontSize: 11, color: "var(--text-muted)" }}>SESIÓN / ARCHIVO</div>
+                  <div style={{ fontWeight: 600, marginTop: 4 }}>
+                    #{sessionId} · {sessionFilename ?? "BOM"}
+                  </div>
+                </div>
+                <div className="panel">
+                  <div style={{ fontSize: 11, color: "var(--text-muted)" }}>TOTAL ÍTEMS</div>
+                  <div className="mono" style={{ fontSize: 22, fontWeight: 700 }}>{bomItems.length}</div>
+                </div>
+                <div className="panel">
+                  <div style={{ fontSize: 11, color: "var(--text-muted)" }}>PENDIENTES</div>
+                  <div className="mono" style={{ fontSize: 22, fontWeight: 700, color: "var(--status-warning)" }}>
+                    {pendingCount}
+                  </div>
+                </div>
+                <div className="panel">
+                  <div style={{ fontSize: 11, color: "var(--text-muted)" }}>ASIGNADOS / ALTA NUEVA</div>
+                  <div className="mono" style={{ fontSize: 22, fontWeight: 700, color: "var(--status-success)" }}>
+                    {matchedCount} / <span style={{ color: "var(--status-danger)" }}>{newCodeCount}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="panel" style={{ padding: 0, overflow: "hidden" }}>
+                <div className="table-wrap" style={{ border: "none", borderRadius: 0 }}>
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Ítem</th>
+                        <th>Descripción BOM</th>
+                        <th>Candidato Mostrado</th>
+                        <th>Score</th>
+                        <th>Pricing</th>
+                        <th>Revisión</th>
+                        <th>Acciones</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {bomItems.map((item) => {
+                        const idx = candidateIndexMap[item.matching_item_id] ?? 0;
+                        const currentCand = item.candidates[idx] ?? null;
+                        const hasNext = idx + 1 < item.candidates.length;
+                        return (
+                          <tr key={item.matching_item_id}>
+                            <td className="mono">#{item.item_id}</td>
+                            <td style={{ maxWidth: 260 }}>
+                              <div style={{ fontWeight: 500 }}>{item.input_text}</div>
+                              <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
+                                Cat: {item.categoria_identificada}
+                              </div>
+                            </td>
+                            <td style={{ maxWidth: 260 }}>
+                              {currentCand ? (
+                                <>
+                                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                                    <span className="mono" style={{ color: "var(--accent-primary)", fontWeight: 600 }}>
+                                      {currentCand.codigo}
+                                    </span>
+                                    <span className="badge badge-neutral">
+                                      {idx + 1} de {item.candidates.length}
+                                    </span>
+                                  </div>
+                                  <div style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 2 }}>
+                                    {currentCand.texto_breve}
+                                  </div>
+                                </>
+                              ) : (
+                                <span style={{ color: "var(--text-muted)" }}>Sin candidatos</span>
+                              )}
+                            </td>
+                            <td className="mono" style={{ fontWeight: 700, color: currentCand && currentCand.final_score >= 0.72 ? "var(--status-success)" : "var(--status-warning)" }}>
+                              {currentCand ? currentCand.final_score.toFixed(3) : "—"}
+                            </td>
+                            <td>
+                              {currentCand ? (
+                                <PricingBadge pricing={currentCand.pricing_info} compact />
+                              ) : (
+                                "—"
+                              )}
+                            </td>
+                            <td>
+                              <DecisionStatusBadge status={item.estado_decision} />
+                            </td>
+                            <td>
+                              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  disabled={!hasNext}
+                                  title={
+                                    hasNext
+                                      ? "Avanzar al siguiente candidato (sin re-ejecutar IA)"
+                                      : "Se revisaron todas las alternativas disponibles"
+                                  }
+                                  onClick={() => handleNextCandidate(item)}
+                                >
+                                  <RefreshCw size={13} />
+                                  Siguiente
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  onClick={() => setDrawerItem(item)}
+                                >
+                                  <Eye size={13} />
+                                  Ver todos
+                                </button>
+                                {currentCand ? (
+                                  <button
+                                    type="button"
+                                    className="btn btn-success btn-sm"
+                                    onClick={() =>
+                                      openDecisionForCandidate(item, currentCand, idx === 0)
+                                    }
+                                  >
+                                    <Check size={13} />
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="btn btn-danger btn-sm"
+                                    onClick={() => openDecisionForNewMaterial(item)}
+                                  >
+                                    <PlusCircle size={13} />
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </>
+          )}
         </div>
+      )}
 
-        {/* Panel Derecho de Previsualización */}
-        <div className="panel-right">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '15px' }}>
-            <h3 style={{ fontSize: '16px', color: '#1e3a8a' }}>2. Previsualización y Simulación de Mapeo</h3>
-            <span style={{ fontSize: '11px', fontWeight: 'bold', color: '#059669', backgroundColor: '#d1fae5', padding: '4px 8px', borderRadius: '4px' }}>
-              {fileName}
-            </span>
-          </div>
+      <CandidateDetailDrawer
+        item={drawerItem}
+        onClose={() => setDrawerItem(null)}
+        onSelectCandidate={(item, candidate, isTop1) =>
+          openDecisionForCandidate(item, candidate, isTop1)
+        }
+        onRequestNewMaterial={(item) => openDecisionForNewMaterial(item)}
+      />
 
-          <p style={{ fontSize: '13px', color: '#64748b', marginBottom: '15px' }}>
-            Verifique las filas cargadas antes de procesar los resultados finales con el motor de Inteligencia Artificial.
-          </p>
-
-          <table className="preview-table">
-            <thead>
-              <tr>
-                <th style={{ width: '10%', textAlign: 'left' }}>Ítem</th>
-                <th style={{ width: '70%', textAlign: 'left' }}>Descripción Detectada del Material</th>
-                <th style={{ width: '20%', textAlign: 'left' }}>Cant. / Unidad</th>
-              </tr>
-            </thead>
-            <tbody>
-              {previewRows.map((row) => (
-                <tr key={row.id}>
-                  <td>{row.id}</td>
-                  <td>{row.description}</td>
-                  <td>{row.qty}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-
-          <div style={{ marginTop: '30px' }}>
-            <button type="button" className="btn" style={{ backgroundColor: '#059669', color: '#ffffff' }}>
-              Procesar y Resolver Similitudes Semánticas
-            </button>
-          </div>
-        </div>
-      </div>
+      <DecisionModal
+        intent={decisionIntent}
+        submitting={submittingDecision}
+        onCancel={() => setDecisionIntent(null)}
+        onConfirm={handleConfirmDecision}
+      />
     </div>
   );
-};
+}

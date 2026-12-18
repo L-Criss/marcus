@@ -1,109 +1,242 @@
-import React, { useState, useEffect } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+// frontend/src/features/catalog/CatalogPage.tsx
+import React, { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import { ChevronLeft, ChevronRight, Search } from "lucide-react";
+import { catalogService } from "../../services/catalogService";
+import { knowledgeService } from "../../services/knowledgeService";
+import type { CategoryDTO, MaterialDTO } from "../../types/marcus";
+import { MaterialStatusBadge } from "../../components/ui/StatusBadge";
+import { EmptyState, ErrorState, LoadingState } from "../../components/ui/EmptyState";
 
-export interface MaterialItem {
-  sapCode: string;
-  description: string;
-  category: string;
-  unit: string;
-  status: 'Validado' | 'En Revisión';
-}
+const PAGE_SIZE = 25;
 
-export const CatalogPage: React.FC = () => {
-  const [searchParams, setSearchParams] = useSearchParams();
-  const [filterText, setFilterText] = useState(searchParams.get('search') || '');
-
-  const [materials] = useState<MaterialItem[]>([
-    { sapCode: '10002341', description: 'PERNO HEXAGONAL ACERO INOXIDABLE 1/2" X 2" GRADO 8 A325', category: 'Fijaciones', unit: 'UN', status: 'Validado' },
-    { sapCode: '10002342', description: 'PERNO HEXAGONAL ACERO INOXIDABLE 1/2" X 3" GRADO 8 A325', category: 'Fijaciones', unit: 'UN', status: 'Validado' },
-    { sapCode: '10005891', description: 'VALVULA DE BOLA 2" PASO TOTAL BRIDADA ANSI 150 ACERO AL CARBONO', category: 'Válvulas', unit: 'PZA', status: 'Validado' },
-    { sapCode: '10007412', description: 'EMPAQUETADURA ESPIRALADA 2" ANSI 150 FLEXITALLIC', category: 'Sellados', unit: 'UN', status: 'En Revisión' },
-    { sapCode: '10009534', description: 'TUBO ACERO AL CARBONO 4" SCH 40 SIN COSTURA ASTM A106 GR.B', category: 'Tuberías', unit: 'MTR', status: 'Validado' }
-  ]);
+export default function CatalogPage() {
+  const [items, setItems] = useState<MaterialDTO[]>([]);
+  const [total, setTotal] = useState(0);
+  const [offset, setOffset] = useState(0);
+  const [query, setQuery] = useState("");
+  const [appliedQuery, setAppliedQuery] = useState("");
+  const [estado, setEstado] = useState("");
+  const [categoriaId, setCategoriaId] = useState("");
+  const [categories, setCategories] = useState<CategoryDTO[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const query = searchParams.get('search');
-    if (query) setFilterText(query);
-  }, [searchParams]);
+    knowledgeService
+      .listCategories()
+      .then(setCategories)
+      .catch(() => {
+        // Si falla categorías, el catálogo sigue operando normalmente
+      });
+  }, []);
 
-  const filteredMaterials = materials.filter(item => 
-    item.description.toLowerCase().includes(filterText.toLowerCase()) ||
-    item.sapCode.includes(filterText) ||
-    item.category.toLowerCase().includes(filterText.toLowerCase())
-  );
-
-  const handleFilterChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const val = e.target.value;
-    setFilterText(val);
-    if (val) {
-      setSearchParams({ search: val });
-    } else {
-      searchParams.delete('search');
-      setSearchParams(searchParams);
-    }
+  const loadMaterials = () => {
+    setLoading(true);
+    setError(null);
+    catalogService
+      .list({
+        q: appliedQuery,
+        estado: estado || undefined,
+        categoria_id: categoriaId || undefined,
+        limit: PAGE_SIZE,
+        offset,
+      })
+      .then((res) => {
+        setItems(res.results);
+        setTotal(res.total);
+      })
+      .catch((err) =>
+        setError(
+          err instanceof Error ? err.message : "Error cargando el catálogo."
+        )
+      )
+      .finally(() => setLoading(false));
   };
 
-  return (
-    <div className="fade-in">
-      <div className="page-header">
-        <h2>Catálogo Histórico de Materiales Técnicos</h2>
-        <p>Repositorio central de datos maestros estandarizados para consulta y gobernanza industrial.</p>
-      </div>
+  useEffect(() => {
+    loadMaterials();
+  }, [appliedQuery, estado, categoriaId, offset]);
 
-      <div className="catalog-filter-box">
-        <div className="filter-layout">
-          <div className="filter-cell filter-input-wrapper">
-            <input 
-              type="text" 
-              className="form-control" 
-              placeholder="Filtrar por código SAP, palabras clave de descripción o categoría técnica..."
-              value={filterText}
-              onChange={handleFilterChange}
+  const handleSearch = (e: React.FormEvent) => {
+    e.preventDefault();
+    setOffset(0);
+    setAppliedQuery(query.trim());
+  };
+
+  const catName = (cid: number | null) =>
+    cid == null
+      ? "—"
+      : categories.find((c) => c.id === cid)?.nombre ?? `Cat #${cid}`;
+
+  const canPrev = offset > 0;
+  const canNext = offset + PAGE_SIZE < total;
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <div className="panel">
+        <form
+          onSubmit={handleSearch}
+          style={{
+            display: "flex",
+            gap: 10,
+            flexWrap: "wrap",
+            alignItems: "flex-end",
+          }}
+        >
+          <div style={{ flex: "1 1 260px" }}>
+            <label className="form-label">Buscar por código o descripción</label>
+            <input
+              className="input"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Ej: VALVULA, ASTM A106, MAT-001..."
             />
           </div>
-        </div>
+          <div style={{ width: 170 }}>
+            <label className="form-label">Estado</label>
+            <select
+              className="select"
+              value={estado}
+              onChange={(e) => {
+                setOffset(0);
+                setEstado(e.target.value);
+              }}
+            >
+              <option value="">Todos</option>
+              <option value="ACTIVE">ACTIVE</option>
+              <option value="DRAFT">DRAFT</option>
+              <option value="DEPRECATED">DEPRECATED</option>
+            </select>
+          </div>
+          <div style={{ width: 200 }}>
+            <label className="form-label">Categoría</label>
+            <select
+              className="select"
+              value={categoriaId}
+              onChange={(e) => {
+                setOffset(0);
+                setCategoriaId(e.target.value);
+              }}
+            >
+              <option value="">Todas</option>
+              {categories.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.nombre}
+                </option>
+              ))}
+            </select>
+          </div>
+          <button type="submit" className="btn btn-primary">
+            <Search size={15} />
+            Buscar
+          </button>
+        </form>
       </div>
 
-      <div className="table-container">
-        <table>
-          <thead>
-            <tr>
-              <th style={{ width: '15%' }}>Código SAP</th>
-              <th style={{ width: '45%' }}>Descripción Técnica Estandarizada</th>
-              <th style={{ width: '15%' }}>Categoría</th>
-              <th style={{ width: '10%' }}>Unidad</th>
-              <th style={{ width: '15%' }}>Estado GID</th>
-            </tr>
-          </thead>
-          <tbody>
-            {filteredMaterials.length > 0 ? (
-              filteredMaterials.map((material) => (
-                <tr key={material.sapCode}>
-                  <td>
-                    <Link to={`/material/${material.sapCode}`} style={{ color: '#2563eb', fontWeight: 'bold', textDecoration: 'none' }}>
-                      {material.sapCode}
-                    </Link>
-                  </td>
-                  <td>{material.description}</td>
-                  <td>{material.category}</td>
-                  <td>{material.unit}</td>
-                  <td>
-                    <span className={`badge ${material.status === 'Validado' ? 'badge-active' : 'badge-review'}`}>
-                      {material.status}
-                    </span>
-                  </td>
-                </tr>
-              ))
-            ) : (
-              <tr>
-                <td colSpan={5} style={{ textAlign: 'center', color: '#64748b', padding: '30px' }}>
-                  No se encontraron registros que coincidan con la búsqueda.
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
+      {loading && <LoadingState message="Consultando maestro corporativo..." />}
+      {!loading && error && <ErrorState message={error} onRetry={loadMaterials} />}
+
+      {!loading && !error && (
+        <>
+          {items.length === 0 ? (
+            <EmptyState
+              title="No se encontraron materiales"
+              description="Ajusta los filtros de búsqueda o registra materiales en el catálogo."
+            />
+          ) : (
+            <div className="panel" style={{ padding: 0, overflow: "hidden" }}>
+              <div className="table-wrap" style={{ border: "none", borderRadius: 0 }}>
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Código</th>
+                      <th>Descripción Original</th>
+                      <th>Unidad</th>
+                      <th>Categoría</th>
+                      <th>Estado</th>
+                      <th>Acción</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {items.map((mat) => (
+                      <tr key={mat.id}>
+                        <td className="mono" style={{ color: "var(--accent-primary)", fontWeight: 600 }}>
+                          {mat.codigo}
+                        </td>
+                        <td>
+                          <div>{mat.texto_breve}</div>
+                          {mat.texto_normalizado &&
+                            mat.texto_normalizado !== mat.texto_breve && (
+                              <div
+                                className="mono"
+                                style={{
+                                  fontSize: 11,
+                                  color: "var(--text-muted)",
+                                  marginTop: 2,
+                                }}
+                              >
+                                {mat.texto_normalizado}
+                              </div>
+                            )}
+                        </td>
+                        <td className="mono">{mat.unidad}</td>
+                        <td>{catName(mat.categoria_id)}</td>
+                        <td>
+                          <MaterialStatusBadge status={mat.estado} />
+                        </td>
+                        <td>
+                          <Link
+                            to={`/material/${mat.id}`}
+                            className="btn btn-secondary btn-sm"
+                          >
+                            Ver ficha
+                          </Link>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  padding: "12px 16px",
+                  borderTop: "1px solid var(--border-color)",
+                  fontSize: 12,
+                  color: "var(--text-secondary)",
+                }}
+              >
+                <span>
+                  Mostrando {offset + 1}–{Math.min(offset + items.length, total)} de{" "}
+                  <strong>{total}</strong> materiales
+                </span>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={!canPrev}
+                    onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
+                  >
+                    <ChevronLeft size={14} /> Anterior
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={!canNext}
+                    onClick={() => setOffset(offset + PAGE_SIZE)}
+                  >
+                    Siguiente <ChevronRight size={14} />
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
-};
+}
