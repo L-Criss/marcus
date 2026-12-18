@@ -244,6 +244,7 @@ class RerankingPipeline:
                     material_id=cand.id,
                     codigo=cand.codigo,
                     texto_breve=cand.texto_breve,
+                    texto_largo=cand.texto_largo or "",
                     unidad=cand.unidad,
                     semantic_score=round(cand.score_similitud, 4),
                     attribute_score=round(attr_score, 4),

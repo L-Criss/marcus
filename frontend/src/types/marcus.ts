@@ -7,6 +7,7 @@ export interface MaterialDTO {
   id: number;
   codigo: string;
   texto_breve: string;
+  texto_largo?: string;
   texto_normalizado: string;
   unidad: string;
   categoria_id: number | null;

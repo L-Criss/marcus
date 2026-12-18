@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
   Check,
+  Download,
   Eye,
   FileSpreadsheet,
   PlusCircle,
@@ -12,6 +13,14 @@ import {
 } from "lucide-react";
 import { intelligenceService } from "../../services/intelligenceService";
 import { learningService } from "../../services/learningService";
+import {
+  buildCombinedDescription,
+  downloadBomTemplateExcel,
+  exportMatchingResultsExcel,
+  parseBomTemplateExcel,
+  type BomTemplateRow,
+  type ExportResultRow,
+} from "../../utils/erpExcelAdapter";
 import type {
   BomItemSummary,
   BulkBomAsyncResponse,
@@ -22,9 +31,7 @@ import type {
 import { DecisionStatusBadge } from "../../components/ui/StatusBadge";
 import { PricingBadge } from "../../components/ui/PricingBadge";
 import { ScoreBar } from "../../components/ui/ScoreBar";
-import {
-  CandidateDetailDrawer,
-} from "../../components/matching/CandidateDetailDrawer";
+import { CandidateDetailDrawer } from "../../components/matching/CandidateDetailDrawer";
 import {
   DecisionModal,
   type DecisionIntent,
@@ -38,8 +45,14 @@ export default function BomUploadPage() {
     initialSessionId ? "bulk" : "single"
   );
 
+  // Filtros globales de matching (por defecto 8101 y A008)
+  const [centroFilter, setCentroFilter] = useState("8101");
+  const [almacenFilter, setAlmacenFilter] = useState("A008");
+  const [incluirSinAlmacen, setIncluirSinAlmacen] = useState(true);
+
   // Estado modo individual
-  const [rawDescription, setRawDescription] = useState("");
+  const [descCorta, setDescCorta] = useState("");
+  const [descLarga, setDescLarga] = useState("");
   const [singleResult, setSingleResult] = useState<SingleAnalyzeResponse | null>(
     null
   );
@@ -47,8 +60,10 @@ export default function BomUploadPage() {
 
   // Estado modo masivo BOM
   const [file, setFile] = useState<File | null>(null);
+  const [bomTemplateMeta, setBomTemplateMeta] = useState<Record<string, BomTemplateRow>>({});
   const [dragging, setDragging] = useState(false);
   const [bulkLoading, setBulkLoading] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [sessionId, setSessionId] = useState<number | null>(
     initialSessionId ? Number(initialSessionId) : null
   );
@@ -72,13 +87,11 @@ export default function BomUploadPage() {
   const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Cargar sesión existente si viene ?session=<id>
   useEffect(() => {
     if (!initialSessionId) return;
     loadSessionDetail(Number(initialSessionId));
   }, [initialSessionId]);
 
-  // Polling si una sesión masiva quedó en PROCESSING
   useEffect(() => {
     if (sessionStatus !== "PROCESSING" || !sessionId) return;
     const interval = window.setInterval(() => {
@@ -120,32 +133,29 @@ export default function BomUploadPage() {
 
   const handleAnalyzeSingle = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (rawDescription.trim().length < 3) {
-      setError("Ingresa una descripción técnica de al menos 3 caracteres.");
+    const combined = buildCombinedDescription(descCorta, descLarga);
+    if (combined.length < 3) {
+      setError("Ingresa al menos una descripción técnica de 3 caracteres.");
       return;
     }
     setSingleLoading(true);
     setError(null);
     setFeedbackBanner(null);
     try {
-      const res = await intelligenceService.analyzeSingle(
-        rawDescription.trim(),
-        10
-      );
+      const res = await intelligenceService.analyzeSingle(combined, 10);
       setSingleResult(res);
     } catch (err) {
       setError(
-        err instanceof Error
-          ? err.message
-          : "Error analizando la descripción."
+        err instanceof Error ? err.message : "Error analizando la descripción."
       );
     } finally {
       setSingleLoading(false);
     }
   };
 
-  const validateAndSelectFile = (selected: File | null) => {
+  const validateAndSelectFile = async (selected: File | null) => {
     setError(null);
+    setBomTemplateMeta({});
     if (!selected) {
       setFile(null);
       return;
@@ -159,6 +169,18 @@ export default function BomUploadPage() {
       return;
     }
     setFile(selected);
+    if (lower.endsWith(".xlsx")) {
+      try {
+        const parsed = await parseBomTemplateExcel(selected);
+        const metaMap: Record<string, BomTemplateRow> = {};
+        for (const r of parsed) {
+          metaMap[String(r.item_id)] = r;
+        }
+        setBomTemplateMeta(metaMap);
+      } catch {
+        // Si no sigue la plantilla exacta, se enviará tal cual al backend
+      }
+    }
   };
 
   const handleUploadBom = async (e: React.FormEvent) => {
@@ -209,7 +231,44 @@ export default function BomUploadPage() {
     }
   };
 
-  // Avance local independiente por fila (sin llamar a la IA)
+  const handleExportResults = async () => {
+    if (bomItems.length === 0) return;
+    setExporting(true);
+    setError(null);
+    try {
+      const exportRows: ExportResultRow[] = bomItems.map((it) => {
+        const idx = candidateIndexMap[it.matching_item_id] ?? 0;
+        const cand = it.candidates[idx] ?? null;
+        const meta = bomTemplateMeta[String(it.item_id)];
+        return {
+          item: it.item_id,
+          codigo_L: meta?.codigo_L ?? "",
+          desc_corta_bom: meta?.descripcion_corta ?? it.input_text,
+          desc_larga_bom: meta?.descripcion_larga ?? "",
+          codigo_asignado: cand?.codigo ?? "",
+          desc_corta_maestro: cand?.texto_breve ?? "",
+          desc_larga_maestro: "",
+          unidad: cand?.unidad ?? meta?.unidad ?? "",
+          precio_referencia: cand?.pricing_info?.precio_sugerido ?? "",
+          moneda: cand?.pricing_info?.moneda ?? "",
+          centro: centroFilter,
+          almacen: almacenFilter,
+        };
+      });
+      await exportMatchingResultsExcel(exportRows, {
+        centro: centroFilter,
+        almacen: almacenFilter,
+        incluirSinAlmacen,
+      });
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Error exportando el reporte Excel."
+      );
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const handleNextCandidate = (item: BomItemSummary) => {
     const current = candidateIndexMap[item.matching_item_id] ?? 0;
     if (current + 1 >= item.candidates.length) return;
@@ -274,7 +333,6 @@ export default function BomUploadPage() {
         `Decisión registrada (${res.tipo_resolucion}) · Feedback #${res.feedback_id}.`
       );
 
-      // Actualizar estado local solo tras confirmación del backend
       if (decisionIntent.matchingItemId) {
         const nextStatus = isNew ? "NEW_CODE_REQUIRED" : "MATCHED";
         setBomItems((prev) =>
@@ -313,33 +371,80 @@ export default function BomUploadPage() {
     }
   };
 
-  const pendingCount = bomItems.filter(
-    (i) => i.estado_decision === "PENDING"
-  ).length;
-  const matchedCount = bomItems.filter(
-    (i) => i.estado_decision === "MATCHED"
-  ).length;
-  const newCodeCount = bomItems.filter(
-    (i) => i.estado_decision === "NEW_CODE_REQUIRED"
-  ).length;
+  const pendingCount = bomItems.filter((i) => i.estado_decision === "PENDING").length;
+  const matchedCount = bomItems.filter((i) => i.estado_decision === "MATCHED").length;
+  const newCodeCount = bomItems.filter((i) => i.estado_decision === "NEW_CODE_REQUIRED").length;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
-      <div className="tabs">
-        <button
-          type="button"
-          className={`tab-btn ${mode === "single" ? "active" : ""}`}
-          onClick={() => setMode("single")}
-        >
-          <Sparkles size={15} /> Matching Individual
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${mode === "bulk" ? "active" : ""}`}
-          onClick={() => setMode("bulk")}
-        >
-          <FileSpreadsheet size={15} /> Carga Masiva BOM
-        </button>
+      {/* Barra de tabs y filtros de Centro / Almacén */}
+      <div
+        className="panel"
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "flex-end",
+          flexWrap: "wrap",
+          gap: 14,
+        }}
+      >
+        <div className="tabs">
+          <button
+            type="button"
+            className={`tab-btn ${mode === "single" ? "active" : ""}`}
+            onClick={() => setMode("single")}
+          >
+            <Sparkles size={15} /> Matching Individual
+          </button>
+          <button
+            type="button"
+            className={`tab-btn ${mode === "bulk" ? "active" : ""}`}
+            onClick={() => setMode("bulk")}
+          >
+            <FileSpreadsheet size={15} /> Carga Masiva BOM
+          </button>
+        </div>
+
+        <div style={{ display: "flex", gap: 10, alignItems: "flex-end", flexWrap: "wrap" }}>
+          <div style={{ width: 110 }}>
+            <label className="form-label">Centro</label>
+            <input
+              className="input mono"
+              maxLength={4}
+              value={centroFilter}
+              onChange={(e) => setCentroFilter(e.target.value.replace(/\D/g, "").slice(0, 4))}
+              placeholder="8101"
+            />
+          </div>
+          <div style={{ width: 110 }}>
+            <label className="form-label">Almacén</label>
+            <input
+              className="input mono"
+              maxLength={4}
+              value={almacenFilter}
+              onChange={(e) => setAlmacenFilter(e.target.value.toUpperCase().slice(0, 4))}
+              placeholder="A008"
+            />
+          </div>
+          <label
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 7,
+              fontSize: 12,
+              color: "var(--text-secondary)",
+              paddingBottom: 8,
+              cursor: "pointer",
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={incluirSinAlmacen}
+              onChange={(e) => setIncluirSinAlmacen(e.target.checked)}
+            />
+            Incluir sin almacén
+          </label>
+        </div>
       </div>
 
       {error && <div className="alert alert-error">{error}</div>}
@@ -349,18 +454,33 @@ export default function BomUploadPage() {
       {mode === "single" && (
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
           <section className="panel">
-            <form onSubmit={handleAnalyzeSingle} style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-              <input
-                className="input"
-                style={{ flex: "1 1 320px" }}
-                value={rawDescription}
-                onChange={(e) => setRawDescription(e.target.value)}
-                placeholder='Ej: VALVULA COMPUERTA 2" CL150 RF ACERO CARBONO'
-              />
-              <button type="submit" className="btn btn-primary" disabled={singleLoading}>
-                <Sparkles size={15} />
-                {singleLoading ? "Analizando..." : "Analizar material"}
-              </button>
+            <form onSubmit={handleAnalyzeSingle} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <div className="grid-2" style={{ gap: 10 }}>
+                <div>
+                  <label className="form-label">Descripción corta</label>
+                  <input
+                    className="input"
+                    value={descCorta}
+                    onChange={(e) => setDescCorta(e.target.value)}
+                    placeholder='Ej: ESPARRAGO 5/8"X100MM A193-B7'
+                  />
+                </div>
+                <div>
+                  <label className="form-label">Descripción larga (opcional)</label>
+                  <input
+                    className="input"
+                    value={descLarga}
+                    onChange={(e) => setDescLarga(e.target.value)}
+                    placeholder='Ej: ESPARRAGO + 2T Ø 5/8" x 100MM ASTM A-193 Gr. B7 / A-194 Gr. 2H'
+                  />
+                </div>
+              </div>
+              <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                <button type="submit" className="btn btn-primary" disabled={singleLoading}>
+                  <Sparkles size={15} />
+                  {singleLoading ? "Analizando..." : "Analizar material"}
+                </button>
+              </div>
             </form>
           </section>
 
@@ -383,15 +503,6 @@ export default function BomUploadPage() {
                     <DecisionStatusBadge status={singleResult.estado_decision} />
                   </div>
                 </div>
-                {Object.keys(singleResult.atributos_extraidos ?? {}).length > 0 && (
-                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 10 }}>
-                    {Object.entries(singleResult.atributos_extraidos).map(([k, v]) => (
-                      <span key={k} className="badge badge-info mono">
-                        {k}: {String(v)}
-                      </span>
-                    ))}
-                  </div>
-                )}
               </section>
 
               <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -503,7 +614,7 @@ export default function BomUploadPage() {
                 </div>
                 <div style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 4 }}>
                   Formatos soportados: .xlsx, .xls ·{" "}
-                  {file ? `${(file.size / 1024).toFixed(1)} KB` : "Hasta 50 ítems síncrono, >50 asíncrono"}
+                  {file ? `${(file.size / 1024).toFixed(1)} KB` : "Usa la plantilla Plantilla_BOM_MARCUS_ING.xlsx"}
                 </div>
                 <input
                   ref={fileInputRef}
@@ -514,11 +625,32 @@ export default function BomUploadPage() {
                 />
               </div>
 
-              <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                <button type="submit" className="btn btn-primary" disabled={!file || bulkLoading}>
-                  <FileSpreadsheet size={15} />
-                  {bulkLoading ? "Procesando BOM..." : "Procesar BOM"}
+              <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => downloadBomTemplateExcel()}
+                >
+                  <Download size={15} />
+                  Descargar Plantilla_BOM_MARCUS_ING.xlsx
                 </button>
+                <div style={{ display: "flex", gap: 10 }}>
+                  {bomItems.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn btn-success"
+                      disabled={exporting}
+                      onClick={handleExportResults}
+                    >
+                      <Download size={15} />
+                      {exporting ? "Generando Excel..." : "Exportar resultados (.xlsx)"}
+                    </button>
+                  )}
+                  <button type="submit" className="btn btn-primary" disabled={!file || bulkLoading}>
+                    <FileSpreadsheet size={15} />
+                    {bulkLoading ? "Procesando BOM..." : "Procesar BOM"}
+                  </button>
+                </div>
               </div>
             </form>
           </section>
@@ -562,7 +694,7 @@ export default function BomUploadPage() {
                     <thead>
                       <tr>
                         <th>Ítem</th>
-                        <th>Descripción BOM</th>
+                        <th>Descripción BOM (Corta / Larga)</th>
                         <th>Candidato Mostrado</th>
                         <th>Score</th>
                         <th>Pricing</th>
@@ -575,14 +707,24 @@ export default function BomUploadPage() {
                         const idx = candidateIndexMap[item.matching_item_id] ?? 0;
                         const currentCand = item.candidates[idx] ?? null;
                         const hasNext = idx + 1 < item.candidates.length;
+                        const meta = bomTemplateMeta[String(item.item_id)];
                         return (
                           <tr key={item.matching_item_id}>
                             <td className="mono">#{item.item_id}</td>
-                            <td style={{ maxWidth: 260 }}>
-                              <div style={{ fontWeight: 500 }}>{item.input_text}</div>
-                              <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
-                                Cat: {item.categoria_identificada}
+                            <td style={{ maxWidth: 280 }}>
+                              <div style={{ fontWeight: 500 }}>
+                                {meta?.descripcion_corta || item.input_text}
                               </div>
+                              {meta?.descripcion_larga && (
+                                <div style={{ fontSize: 11, color: "var(--text-secondary)", marginTop: 2 }}>
+                                  {meta.descripcion_larga}
+                                </div>
+                              )}
+                              {meta?.codigo_L && (
+                                <div className="mono" style={{ fontSize: 11, color: "var(--accent-ai)", marginTop: 2 }}>
+                                  Codigo_L: {meta.codigo_L}
+                                </div>
+                              )}
                             </td>
                             <td style={{ maxWidth: 260 }}>
                               {currentCand ? (
@@ -622,11 +764,6 @@ export default function BomUploadPage() {
                                   type="button"
                                   className="btn btn-secondary btn-sm"
                                   disabled={!hasNext}
-                                  title={
-                                    hasNext
-                                      ? "Avanzar al siguiente candidato (sin re-ejecutar IA)"
-                                      : "Se revisaron todas las alternativas disponibles"
-                                  }
                                   onClick={() => handleNextCandidate(item)}
                                 >
                                   <RefreshCw size={13} />

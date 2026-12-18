@@ -27,6 +27,7 @@ class DraftMaterialCreateDTO(BaseModel):
     """DTO para incorporar un nuevo material sin coincidencia desde el flujo BOM."""
     codigo_provisional: str
     texto_breve: str
+    texto_largo: Optional[str] = None
     unidad: str = "UND"
     categoria_id: Optional[int] = None
     atributos: Dict[str, Any] = Field(default_factory=dict)
@@ -46,6 +47,7 @@ class MaterialDTO(BaseModel):
     id: int
     codigo: str
     texto_breve: str
+    texto_largo: Optional[str] = None
     texto_normalizado: str
     unidad: str
     categoria_id: Optional[int] = None
@@ -57,6 +59,7 @@ class MaterialSearchResultDTO(BaseModel):
     id: int
     codigo: str
     texto_breve: str
+    texto_largo: Optional[str] = None
     unidad: str
     categoria_id: Optional[int] = None
     estado: str

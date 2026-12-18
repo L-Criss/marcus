@@ -223,7 +223,7 @@ export function extractUniqueMaterials(rows: ErpHistoryRow[]): UniqueMaterialPay
 // --- 4. Generar CSV limpio para /pricing/purchases/bulk/ ---
 export function buildPricingCsvFile(rows: ErpHistoryRow[]): File {
   const validRows = rows.filter((r) => r.tiene_pedido);
-  const header = "codigo_material,precio_unitario,moneda,cantidad,unidad_compra,fecha_compra,proveedor";
+  const header = "codigo_material,precio_unitario,moneda,cantidad,unidad_compra,fecha,proveedor";
   const esc = (v: string | number) => `"${String(v ?? "").replace(/"/g, '""')}"`;
 
   const lines = validRows.map((r) =>
@@ -467,4 +467,113 @@ export async function exportMatchingResultsExcel(
     }),
     `Reporte_Matching_MARCUS_${new Date().toISOString().slice(0, 10)}.xlsx`
   );
+}
+
+// --- 8. Descargar Plantilla_Catalogo_MARCUS.xlsx (formato propio del maestro) ---
+export async function downloadCatalogTemplateExcel() {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet("Catalogo_Master");
+
+  ws.columns = [
+    { header: "codigo", key: "codigo", width: 18 },
+    { header: "texto_breve", key: "texto_breve", width: 40 },
+    { header: "texto_largo", key: "texto_largo", width: 55 },
+    { header: "unidad", key: "unidad", width: 12 },
+    { header: "centro_costos", key: "centro_costos", width: 15 },
+    { header: "numero_almacen", key: "numero_almacen", width: 16 },
+  ];
+
+  const headerRow = ws.getRow(1);
+  headerRow.font = { bold: true, color: { argb: "FFFFFFFF" } };
+  headerRow.fill = {
+    type: "pattern",
+    pattern: "solid",
+    fgColor: { argb: "FF0F172A" },
+  };
+  headerRow.alignment = { vertical: "middle", horizontal: "center" };
+  headerRow.height = 24;
+
+  ws.addRow({
+    codigo: "2000068992",
+    texto_breve: 'ESPARRAGO 5/8"X100MM A193-B7+ 2T A194-2H',
+    texto_largo: 'ESPARRAGO + 2T Ø 5/8" x 100MM ASTM A-193 Gr. B7 / ASTM A-194 Gr. 2H',
+    unidad: "UND",
+    centro_costos: "8101",
+    numero_almacen: "A008",
+  });
+
+  ws.autoFilter = "A1:F1";
+
+  const buffer = await wb.xlsx.writeBuffer();
+  downloadBlob(
+    new Blob([buffer], {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    }),
+    "Plantilla_Catalogo_MARCUS.xlsx"
+  );
+}
+
+// --- 9. Leer Plantilla_Catalogo_MARCUS.xlsx ---
+export async function parseCatalogTemplateExcel(
+  file: File
+): Promise<UniqueMaterialPayload[]> {
+  const buffer = await file.arrayBuffer();
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(buffer);
+
+  const ws = wb.worksheets[0];
+  if (!ws) throw new Error("El archivo Excel de catálogo no contiene hojas.");
+
+  const headers: Record<string, number> = {};
+  ws.getRow(1).eachCell((cell, colNumber) => {
+    headers[cellToString(cell.value).toLowerCase()] = colNumber;
+  });
+
+  const col = (name: string) => headers[name.toLowerCase()] ?? -1;
+  if (col("codigo") < 0 || col("texto_breve") < 0) {
+    throw new Error(
+      "La plantilla debe contener al menos las columnas 'codigo' y 'texto_breve'."
+    );
+  }
+
+  const map = new Map<string, UniqueMaterialPayload>();
+
+  for (let r = 2; r <= ws.rowCount; r++) {
+    const row = ws.getRow(r);
+    const codigo = cellToString(row.getCell(col("codigo")).value);
+    const texto_breve = cellToString(row.getCell(col("texto_breve")).value);
+    if (!codigo || !texto_breve) continue;
+
+    const texto_largo =
+      col("texto_largo") > 0
+        ? cellToString(row.getCell(col("texto_largo")).value)
+        : "";
+    const unidad =
+      col("unidad") > 0
+        ? cellToString(row.getCell(col("unidad")).value).toUpperCase() || "UND"
+        : "UND";
+    const centro =
+      col("centro_costos") > 0
+        ? cellToString(row.getCell(col("centro_costos")).value)
+        : "";
+    const almacen =
+      col("numero_almacen") > 0
+        ? cellToString(row.getCell(col("numero_almacen")).value).toUpperCase()
+        : "";
+
+    // Deduplicar si el Excel repite un código internamente
+    if (!map.has(codigo)) {
+      map.set(codigo, {
+        codigo,
+        texto_breve,
+        texto_largo,
+        unidad,
+        centro_costos: centro,
+        numero_almacen: almacen,
+        estado: "ACTIVE",
+      });
+    }
+  }
+
+  return Array.from(map.values());
 }

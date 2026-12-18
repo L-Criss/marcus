@@ -35,6 +35,7 @@ class ScoredCandidateDTO(BaseModel):
     material_id: int
     codigo: str
     texto_breve: str
+    texto_largo: Optional[str] = ""
     unidad: str
     semantic_score: float
     attribute_score: float

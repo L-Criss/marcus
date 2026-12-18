@@ -9,6 +9,12 @@ import { MaterialStatusBadge } from "../../components/ui/StatusBadge";
 import { PricingBadge } from "../../components/ui/PricingBadge";
 import { ErrorState, LoadingState } from "../../components/ui/EmptyState";
 
+function cleanTextoLargo(textoLargo?: string): string {
+  if (!textoLargo) return "";
+  const match = textoLargo.match(/texto\s+largo\s*:\s*([\s\S]+)/i);
+  return (match ? match[1] : textoLargo).trim();
+}
+
 export default function DetailPage() {
   const { id } = useParams<{ id: string }>();
   const [material, setMaterial] = useState<MaterialDTO | null>(null);
@@ -41,6 +47,7 @@ export default function DetailPage() {
   if (!material) return null;
 
   const attrEntries = Object.entries(material.atributos ?? {});
+  const largoLimpio = cleanTextoLargo(material.texto_largo);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
@@ -56,25 +63,79 @@ export default function DetailPage() {
             display: "flex",
             justifyContent: "space-between",
             alignItems: "flex-start",
-            gap: 12,
+            gap: 16,
             flexWrap: "wrap",
           }}
         >
-          <div>
+          <div style={{ flex: "1 1 420px", display: "flex", flexDirection: "column", gap: 12 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
               <span className="mono" style={{ fontSize: 16, fontWeight: 700, color: "var(--accent-primary)" }}>
                 {material.codigo}
               </span>
               <MaterialStatusBadge status={material.estado} />
             </div>
-            <h1 style={{ fontSize: 20, margin: "8px 0 4px" }}>{material.texto_breve}</h1>
-            <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-              Normalizada:{" "}
-              <span className="mono" style={{ color: "var(--text-primary)" }}>
-                {material.texto_normalizado || "—"}
-              </span>
+
+            <div>
+              <div
+                style={{
+                  fontSize: 11,
+                  color: "var(--text-muted)",
+                  textTransform: "uppercase",
+                  letterSpacing: "0.04em",
+                }}
+              >
+                Descripción corta
+              </div>
+              <h1 style={{ fontSize: 20, fontWeight: 700, margin: "4px 0 0", lineHeight: 1.35 }}>
+                {material.texto_breve}
+              </h1>
             </div>
+
+            {largoLimpio && (
+              <div style={{ borderTop: "1px solid var(--border-subtle)", paddingTop: 12 }}>
+                <div
+                  style={{
+                    fontSize: 11,
+                    color: "var(--text-muted)",
+                    textTransform: "uppercase",
+                    letterSpacing: "0.04em",
+                  }}
+                >
+                  Descripción larga
+                </div>
+                <div
+                  style={{
+                    fontSize: 14,
+                    color: "var(--text-primary)",
+                    marginTop: 4,
+                    lineHeight: 1.55,
+                    whiteSpace: "pre-wrap",
+                  }}
+                >
+                  {largoLimpio}
+                </div>
+              </div>
+            )}
+
+            {material.texto_normalizado && (
+              <div style={{ borderTop: "1px solid var(--border-subtle)", paddingTop: 10 }}>
+                <div
+                  style={{
+                    fontSize: 10,
+                    color: "var(--text-muted)",
+                    textTransform: "uppercase",
+                    letterSpacing: "0.04em",
+                  }}
+                >
+                  Texto normalizado (uso interno IA)
+                </div>
+                <div className="mono" style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
+                  {material.texto_normalizado}
+                </div>
+              </div>
+            )}
           </div>
+
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             <span className="badge badge-neutral">Unidad base: {material.unidad}</span>
             <span className="badge badge-ai">
