@@ -77,6 +77,9 @@ export default function BomUploadPage() {
   );
   const [sessionFilename, setSessionFilename] = useState<string | null>(null);
   const [sessionStatus, setSessionStatus] = useState<string | null>(null);
+  const [totalQueuedItems, setTotalQueuedItems] = useState<number>(0);
+  const [progressPct, setProgressPct] = useState<number>(0);
+  const [bulkAccepting, setBulkAccepting] = useState<boolean>(false);
   const [bomItems, setBomItems] = useState<BomItemSummary[]>([]);
 
   // Índice de candidato mostrado localmente por matching_item_id
@@ -119,6 +122,28 @@ export default function BomUploadPage() {
     }, 3000);
     return () => window.clearInterval(interval);
   }, [sessionStatus, sessionId]);
+
+
+  useEffect(() => {
+    if (sessionStatus !== "PROCESSING") {
+      if (bomItems.length > 0) setProgressPct(100);
+      return;
+    }
+
+    setProgressPct((prev) => (prev < 5 ? 5 : prev));
+    // Estimación suave (~2.5s por ítem en CPU, tope visual en 95% hasta que el backend confirme)
+    const estimatedSeconds = Math.max(15, (totalQueuedItems || 10) * 2.5);
+    const stepPerSecond = 90 / estimatedSeconds;
+
+    const timer = window.setInterval(() => {
+      setProgressPct((prev) => {
+        if (prev >= 95) return 95;
+        return Math.min(95, +(prev + stepPerSecond).toFixed(1));
+      });
+    }, 1000);
+
+    return () => window.clearInterval(timer);
+  }, [sessionStatus, totalQueuedItems, bomItems.length]);
 
   const loadSessionDetail = async (id: number) => {
     setBulkLoading(true);
@@ -204,10 +229,10 @@ export default function BomUploadPage() {
         setSessionId(asyncRes.session_id);
         setSessionFilename(asyncRes.filename);
         setSessionStatus("PROCESSING");
+        setTotalQueuedItems(asyncRes.total_items);
+        setProgressPct(5);
         setBomItems([]);
-        setFeedbackBanner(
-          `Sesión #${asyncRes.session_id} encolada (${asyncRes.total_items} ítems). Consultando estado automáticamente...`
-        );
+        setFeedbackBanner(null);
       } else {
         const syncRes = res as BulkBomSyncResponse;
         setSessionId(syncRes.session_id);
@@ -376,6 +401,66 @@ export default function BomUploadPage() {
       );
     } finally {
       setSubmittingDecision(false);
+    }
+  };
+
+  const handleAcceptAllDisplayed = async () => {
+    const eligibleItems = bomItems.filter((it) => {
+      const idx = candidateIndexMap[it.matching_item_id] ?? 0;
+      return it.estado_decision === "PENDING" && Boolean(it.candidates[idx]);
+    });
+
+    if (eligibleItems.length === 0) return;
+
+    setBulkAccepting(true);
+    setError(null);
+    setFeedbackBanner(null);
+
+    let okCount = 0;
+    const acceptedIds: Record<number, number> = {};
+
+    try {
+      for (const item of eligibleItems) {
+        const idx = candidateIndexMap[item.matching_item_id] ?? 0;
+        const selectedCand = item.candidates[idx];
+        const res = await learningService.submitFeedback({
+          matching_item_id: item.matching_item_id,
+          query_texto: item.input_text,
+          categoria_sugerida: item.categoria_identificada,
+          atributos_sugeridos: item.atributos_extraidos ?? {},
+          material_sugerido_id: item.candidates[0]?.material_id ?? null,
+          material_seleccionado_id: selectedCand.material_id,
+          crear_nuevo_material: false,
+          nuevo_codigo_provisional: null,
+          nueva_unidad: selectedCand.unidad || "UND",
+        });
+        acceptedIds[item.matching_item_id] = res.material_final_id ?? selectedCand.material_id;
+        okCount += 1;
+      }
+
+      setBomItems((prev) =>
+        prev.map((it) =>
+          acceptedIds[it.matching_item_id] !== undefined
+            ? {
+                ...it,
+                estado_decision: "MATCHED",
+                material_seleccionado_id: acceptedIds[it.matching_item_id],
+              }
+            : it
+        )
+      );
+
+      setFeedbackBanner(
+        `Se aceptaron masivamente ${okCount} ítem(s) con el candidato mostrado.`
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : `Se aceptaron ${okCount} ítem(s), pero ocurrió un error al continuar.`
+      );
+    } finally {
+      setBulkAccepting(false);
     }
   };
 
@@ -704,8 +789,64 @@ export default function BomUploadPage() {
           </section>
 
           {sessionStatus === "PROCESSING" && (
-            <div className="alert alert-info">
-              Procesando sesión <strong>#{sessionId}</strong> ({sessionFilename}) en segundo plano...
+            <div
+              className="panel"
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: 10,
+                borderColor: "rgba(56, 189, 248, 0.45)",
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                  gap: 8,
+                }}
+              >
+                <div style={{ fontSize: 13, fontWeight: 600 }}>
+                  Procesando sesión #{sessionId} · {sessionFilename ?? "BOM"}
+                  {totalQueuedItems > 0 ? ` (${totalQueuedItems} ítems)` : ""}
+                </div>
+                <span
+                  className="mono"
+                  style={{
+                    fontSize: 14,
+                    fontWeight: 700,
+                    color: "var(--accent-primary)",
+                  }}
+                >
+                  {Math.round(progressPct)}%
+                </span>
+              </div>
+
+              <div
+                style={{
+                  width: "100%",
+                  height: 10,
+                  borderRadius: 999,
+                  background: "rgba(148, 163, 184, 0.2)",
+                  overflow: "hidden",
+                }}
+              >
+                <div
+                  style={{
+                    width: `${progressPct}%`,
+                    height: "100%",
+                    borderRadius: 999,
+                    background:
+                      "linear-gradient(90deg, var(--accent-primary), var(--accent-ai))",
+                    transition: "width 0.8s ease",
+                  }}
+                />
+              </div>
+
+              <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                Ejecutando búsqueda híbrida, extracción técnica y reranking en segundo plano...
+              </div>
             </div>
           )}
 
@@ -746,6 +887,29 @@ export default function BomUploadPage() {
                   </div>
                 </div>
               </div>
+
+              {pendingCount > 0 && (
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "flex-end",
+                    alignItems: "center",
+                    gap: 10,
+                  }}
+                >
+                  <button
+                    type="button"
+                    className="btn btn-success"
+                    disabled={bulkAccepting}
+                    onClick={handleAcceptAllDisplayed}
+                  >
+                    <Check size={15} />
+                    {bulkAccepting
+                      ? "Aceptando ítems..."
+                      : `Aceptar todos los mostrados (${pendingCount})`}
+                  </button>
+                </div>
+              )}
 
               <div className="panel" style={{ padding: 0, overflow: "hidden" }}>
                 <div className="table-wrap" style={{ border: "none", borderRadius: 0 }}>

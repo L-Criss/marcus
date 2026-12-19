@@ -15,12 +15,16 @@ interface CatalogImportPanelProps {
   onClose: () => void;
 }
 
+const IMPORT_BATCH_SIZE = 100;
+
 export function CatalogImportPanel({ onImported, onClose }: CatalogImportPanelProps) {
   const [sourceMode, setSourceMode] = useState<"erp" | "template">("template");
   const [file, setFile] = useState<File | null>(null);
   const [candidates, setCandidates] = useState<UniqueMaterialPayload[]>([]);
   const [parsing, setParsing] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [progressPct, setProgressPct] = useState<number>(0);
+  const [progressText, setProgressText] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -28,6 +32,8 @@ export function CatalogImportPanel({ onImported, onClose }: CatalogImportPanelPr
   const resetFile = () => {
     setFile(null);
     setCandidates([]);
+    setProgressPct(0);
+    setProgressText("");
     setError(null);
     setSuccess(null);
   };
@@ -63,6 +69,11 @@ export function CatalogImportPanel({ onImported, onClose }: CatalogImportPanelPr
     setSyncing(true);
     setError(null);
     setSuccess(null);
+    setProgressPct(0);
+    setProgressText("Verificando códigos existentes en el catálogo...");
+
+    let totalCreated = 0;
+    let processed = 0;
 
     try {
       // 1. Obtener códigos existentes en la BD
@@ -86,21 +97,48 @@ export function CatalogImportPanel({ onImported, onClose }: CatalogImportPanelPr
       );
 
       if (onlyNew.length === 0) {
+        setProgressPct(100);
+        setProgressText("Validación completada.");
         setSuccess(
           `Sin cambios: los ${candidates.length} materiales únicos del archivo ya existen en el catálogo.`
         );
         return;
       }
 
-      const created = await catalogService.bulkCreate(onlyNew);
+      // 3. Subir por lotes (evita DATA_UPLOAD_MAX_MEMORY_SIZE y da progreso real)
+      const totalBatches = Math.ceil(onlyNew.length / IMPORT_BATCH_SIZE);
+      for (let i = 0; i < totalBatches; i++) {
+        const start = i * IMPORT_BATCH_SIZE;
+        const chunk = onlyNew.slice(start, start + IMPORT_BATCH_SIZE);
+
+        setProgressText(
+          `Cargando lote ${i + 1} de ${totalBatches} (${processed} / ${onlyNew.length} nuevos)...`
+        );
+
+        const res = await catalogService.bulkCreate(chunk);
+        totalCreated += res.total_created;
+        processed += chunk.length;
+
+        const pct = Math.round((processed / onlyNew.length) * 100);
+        setProgressPct(pct);
+      }
+
+      setProgressText(`Carga finalizada: ${totalCreated} materiales creados.`);
       setSuccess(
-        `Catálogo actualizado: ${created.total_created} materiales nuevos creados (${
+        `Catálogo actualizado: ${totalCreated} materiales nuevos creados (${
           candidates.length - onlyNew.length
         } ya existían).`
       );
       onImported();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Error cargando materiales al catálogo.");
+      setError(
+        err instanceof Error
+          ? `Error tras procesar ${processed} registros: ${err.message}`
+          : `Error cargando materiales al catálogo (procesados: ${processed}).`
+      );
+      if (totalCreated > 0) {
+        onImported();
+      }
     } finally {
       setSyncing(false);
     }
@@ -164,6 +202,56 @@ export function CatalogImportPanel({ onImported, onClose }: CatalogImportPanelPr
         />
       </div>
 
+      {(syncing || progressPct > 0) && (
+        <div
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: 8,
+            padding: "10px 12px",
+            borderRadius: 8,
+            border: "1px solid rgba(56, 189, 248, 0.35)",
+            background: "rgba(56, 189, 248, 0.06)",
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: 8,
+            }}
+          >
+            <span style={{ fontSize: 12, fontWeight: 600 }}>{progressText}</span>
+            <span
+              className="mono"
+              style={{ fontSize: 13, fontWeight: 700, color: "var(--accent-primary)" }}
+            >
+              {progressPct}%
+            </span>
+          </div>
+          <div
+            style={{
+              width: "100%",
+              height: 8,
+              borderRadius: 999,
+              background: "rgba(148, 163, 184, 0.2)",
+              overflow: "hidden",
+            }}
+          >
+            <div
+              style={{
+                width: `${progressPct}%`,
+                height: "100%",
+                borderRadius: 999,
+                background: "linear-gradient(90deg, var(--accent-primary), var(--accent-ai))",
+                transition: "width 0.3s ease",
+              }}
+            />
+          </div>
+        </div>
+      )}
+
       <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
         {sourceMode === "template" ? (
           <button
@@ -187,7 +275,7 @@ export function CatalogImportPanel({ onImported, onClose }: CatalogImportPanelPr
         >
           <Upload size={14} />
           {syncing
-            ? "Validando y cargando..."
+            ? `Cargando (${progressPct}%)...`
             : `Cargar solo nuevos (${candidates.length} únicos)`}
         </button>
       </div>
