@@ -186,15 +186,10 @@ class ExtractionPipeline:
 
 
 class RerankingPipeline:
-    """Etapa 4 y 5: Matriz de Compatibilidad Técnica Dura + Cross-Encoder Reranking (Top-15)."""
-
-    UNIT_EQUIVALENCES = {
-        "UND": {"UND", "UN", "PZ", "PZA", "EA", "PC", "UNIDAD"},
-        "M": {"M", "MT", "MTS", "METRO", "METROS"},
-        "KG": {"KG", "KGS", "KILO", "KILOGRAMO"},
-        "L": {"L", "LT", "LTS", "LITRO", "LITROS"},
-        "GL": {"GL", "GAL", "GALON"},
-    }
+    """
+    Etapa 4 y 5: Compatibilidad técnica no destructiva + Cross-Encoder Reranking (Top-20).
+    Nota: La unidad de medida se conserva en BD pero NO filtra ni penaliza el matching.
+    """
 
     def __init__(self, reranker_service: RerankerServiceInterface):
         self.reranker_service = reranker_service
@@ -210,27 +205,25 @@ class RerankingPipeline:
         if not candidates:
             return []
 
-        compatible_candidates: List[tuple[MaterialSearchResultDTO, float]] = []
+        # Evaluar compatibilidad sin descartar candidatos por unidad ni por atributos ausentes
+        scored_pre: List[tuple[MaterialSearchResultDTO, float]] = []
         for cand in candidates:
-            if target_unit and not self._are_units_compatible(target_unit, cand.unidad):
-                continue
+            attr_score = self._compute_attribute_compatibility(
+                target_attributes, cand.atributos or {}
+            )
+            scored_pre.append((cand, attr_score))
 
-            attr_score = self._compute_attribute_compatibility(target_attributes, cand.atributos or {})
-            if target_attributes and attr_score == 0.0:
-                continue
-            compatible_candidates.append((cand, attr_score))
-
-        # Si el filtro duro descartó todo, conservar los Top-10 candidatos con baja puntuación técnica
-        if not compatible_candidates:
-            compatible_candidates = [(c, 0.20) for c in candidates[:10]]
-
-        # Limitar a Top-15 para BGE-Reranker (ahorro del 70% de cómputo frente a Top-50)
-        shortlist = compatible_candidates[:15]
+        # Limitar a Top-20 para BGE-Reranker
+        shortlist = scored_pre[:20]
         candidate_texts = [
-            f"{c.texto_breve} | {c.texto_largo}".strip(" |") if c.texto_largo else c.texto_breve
+            f"{c.texto_breve} | {c.texto_largo}".strip(" |")
+            if c.texto_largo
+            else c.texto_breve
             for c, _ in shortlist
         ]
-        rerank_scores = self.reranker_service.compute_scores(query=query, documents=candidate_texts)
+        rerank_scores = self.reranker_service.compute_scores(
+            query=query, documents=candidate_texts
+        )
 
         reranker_active = max(rerank_scores, default=0.0) > 0.0
         scored_results: List[ScoredCandidateDTO] = []
@@ -238,9 +231,11 @@ class RerankingPipeline:
         for idx, (cand, attr_score) in enumerate(shortlist):
             r_score = rerank_scores[idx] if idx < len(rerank_scores) else 0.0
             if not reranker_active:
-                final_score = 0.55 * cand.score_similitud + 0.45 * attr_score
+                final_score = 0.65 * cand.score_similitud + 0.35 * attr_score
             else:
-                final_score = 0.45 * r_score + 0.35 * attr_score + 0.20 * cand.score_similitud
+                final_score = (
+                    0.50 * r_score + 0.25 * attr_score + 0.25 * cand.score_similitud
+                )
 
             scored_results.append(
                 ScoredCandidateDTO(
@@ -259,40 +254,36 @@ class RerankingPipeline:
         scored_results.sort(key=lambda item: item.final_score, reverse=True)
         return scored_results[:limit]
 
-    @classmethod
-    def _are_units_compatible(cls, u1: str, u2: str) -> bool:
-        a = u1.upper().strip()
-        b = u2.upper().strip()
-        if a == b:
-            return True
-        for group in cls.UNIT_EQUIVALENCES.values():
-            if a in group and b in group:
-                return True
-        return False
-
     @staticmethod
     def _normalize_attr_value(val: Any) -> str:
-        return re.sub(r"\s+", " ", str(val).upper().strip())
+        return re.sub(r"[\s\-]+", "", str(val).upper().strip())
 
     @classmethod
-    def _compute_attribute_compatibility(cls, target: Dict[str, Any], candidate_attrs: Dict[str, Any]) -> float:
-        if not target:
-            return 1.0
+    def _compute_attribute_compatibility(
+        cls, target: Dict[str, Any], candidate_attrs: Dict[str, Any]
+    ) -> float:
+        """
+        Scoring gradual:
+        - Si no hay atributos objetivo o del candidato: neutro (0.75).
+        - Coincidencia: 1.0
+        - Diferencia: 0.25 (penaliza, pero NO elimina al candidato antes del reranker).
+        """
+        if not target or not candidate_attrs:
+            return 0.75
 
         matches = 0
-        conflicts = 0
         evaluated = 0
 
         for key, target_val in target.items():
             if key in candidate_attrs and candidate_attrs[key] is not None:
                 evaluated += 1
-                if cls._normalize_attr_value(candidate_attrs[key]) == cls._normalize_attr_value(target_val):
+                t_norm = cls._normalize_attr_value(target_val)
+                c_norm = cls._normalize_attr_value(candidate_attrs[key])
+                if t_norm == c_norm or (t_norm and c_norm and (t_norm in c_norm or c_norm in t_norm)):
                     matches += 1
-                else:
-                    conflicts += 1
 
-        if conflicts > 0:
-            return 0.0
         if evaluated == 0:
             return 0.75
-        return matches / evaluated
+
+        ratio = matches / evaluated
+        return round(0.25 + 0.75 * ratio, 4)

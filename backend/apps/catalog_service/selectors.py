@@ -32,6 +32,30 @@ class MaterialSelector:
             for m in queryset
         ]
 
+    # Fragmento a reemplazar dentro de MaterialSelector en backend/apps/catalog_service/selectors.py
+    @staticmethod
+    def _extract_priority_tokens(normalized_text: str, max_tokens: int = 20) -> List[str]:
+        """
+        Extrae tokens priorizando los que contienen dígitos/dimensiones/normas
+        para que un diámetro al final de una descripción larga nunca quede truncado.
+        """
+        raw_tokens = [
+            tok
+            for tok in re.findall(r"[A-Za-z0-9/]+", normalized_text.upper())
+            if len(tok) >= 2 or tok.isdigit()
+        ]
+        unique = list(dict.fromkeys(raw_tokens))
+        with_digits = [t for t in unique if any(ch.isdigit() for ch in t)]
+        alpha_only = [t for t in unique if not any(ch.isdigit() for ch in t)]
+        # Conservar ambos: primero técnicos/dimensionales, luego descriptivos
+        prioritized = with_digits + alpha_only
+        return prioritized[:max_tokens]
+
+    @staticmethod
+    def _extract_codigo_l(text: str) -> Optional[str]:
+        match = re.search(r"\bL-\d+-[A-Z0-9]+\b", text.upper())
+        return match.group(0) if match else None
+
     def find_hybrid_candidates(
         self,
         normalized_text: str,
@@ -40,31 +64,33 @@ class MaterialSelector:
         rrf_k: int = 60,
     ) -> List[MaterialSearchResultDTO]:
         """
-        Recuperación Híbrida (Vectorial pgvector + Léxica tsvector) fusionada con RRF.
-        Garantiza precisión tanto en lenguaje natural como en códigos y dimensiones exactas.
+        Recuperación Híbrida (Vectorial pgvector + Léxica tsvector + prioridad opcional Codigo_L)
+        fusionada con RRF.
         """
         base_qs = Material.objects.exclude(estado=MaterialStatus.DEPRECATED)
+        codigo_l = self._extract_codigo_l(normalized_text)
 
-        # 1. Ranking Vectorial (Top-40)
+        # 1. Ranking Vectorial (Top-limit)
         vector_qs = list(
             base_qs.exclude(embedding__isnull=True)
             .annotate(distance=CosineDistance("embedding", target_embedding))
             .order_by("distance")[:limit]
         )
 
-        # 2. Ranking Léxico (Top-40)
+        # 2. Ranking Léxico (sin truncar dimensiones al final)
         lexical_qs: List[Material] = []
-        clean_tokens = [
-            tok for tok in re.findall(r"[A-Za-z0-9]+", normalized_text)
-            if len(tok) >= 2
+        priority_tokens = self._extract_priority_tokens(normalized_text, max_tokens=20)
+        clean_ts_tokens = [
+            t.replace("/", "") for t in priority_tokens if re.match(r"^[A-Z0-9]+$", t.replace("/", ""))
         ]
-        if clean_tokens:
-            # Eliminar duplicados manteniendo el orden y limitar a 12 términos
-            unique_tokens = list(dict.fromkeys(clean_tokens))[:12]
-            ts_query = SearchQuery(" | ".join(unique_tokens), search_type="raw", config="simple")
+        if clean_ts_tokens:
+            ts_query = SearchQuery(
+                " | ".join(clean_ts_tokens), search_type="raw", config="simple"
+            )
             lexical_qs = list(
                 base_qs.filter(
-                    Q(search_vector=ts_query) | Q(codigo__iexact=normalized_text.strip())
+                    Q(search_vector=ts_query)
+                    | Q(codigo__iexact=normalized_text.strip())
                 )
                 .annotate(rank=SearchRank("search_vector", ts_query))
                 .order_by("-rank")[:limit]
@@ -83,18 +109,35 @@ class MaterialSelector:
 
         for rank_idx, m in enumerate(lexical_qs, start=1):
             material_map[m.id] = m
-            # Boost adicional si el código coincide exactamente
-            exact_boost = 0.05 if m.codigo.upper() in normalized_text.upper() else 0.0
-            rrf_scores[m.id] = rrf_scores.get(m.id, 0.0) + (1.0 / (rrf_k + rank_idx)) + exact_boost
+            exact_boost = (
+                0.05 if m.codigo.upper() in normalized_text.upper() else 0.0
+            )
+            # Boost opcional y no excluyente si coincide Codigo_L
+            mat_codigo_l = str(
+                (m.atributos or {}).get("codigo_L")
+                or (m.atributos or {}).get("codigo_l")
+                or ""
+            ).upper().strip()
+            codigo_l_boost = 0.04 if (codigo_l and mat_codigo_l == codigo_l) else 0.0
 
-        ordered_ids = sorted(rrf_scores.keys(), key=lambda mid: rrf_scores[mid], reverse=True)[:limit]
+            rrf_scores[m.id] = (
+                rrf_scores.get(m.id, 0.0)
+                + (1.0 / (rrf_k + rank_idx))
+                + exact_boost
+                + codigo_l_boost
+            )
+
+        ordered_ids = sorted(
+            rrf_scores.keys(), key=lambda mid: rrf_scores[mid], reverse=True
+        )[:limit]
         max_possible_rrf = 2.0 / (rrf_k + 1)
 
         results: List[MaterialSearchResultDTO] = []
         for mid in ordered_ids:
             m = material_map[mid]
-            # Combinar similitud coseno real (si existe) con el score RRF normalizado
-            sem_score = cosine_sim_map.get(mid, min(1.0, rrf_scores[mid] / max_possible_rrf))
+            sem_score = cosine_sim_map.get(
+                mid, min(1.0, rrf_scores[mid] / max_possible_rrf)
+            )
             results.append(
                 MaterialSearchResultDTO(
                     id=m.id,

@@ -32,6 +32,9 @@ INSTALLED_APPS = [
     'apps.pricing_service',
     'apps.analytics_service',
     'apps.learning_service',
+
+    #Reglas de negocio
+    'apps.business_rules_service',
 ]
 
 MIDDLEWARE = [

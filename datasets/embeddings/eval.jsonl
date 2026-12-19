@@ -1,1 +1,2 @@
+/* datasets/embeddings/eval.jsonl*/
 {"query": "VALVULA COMPUERTA 2 INCH CLASE 150", "relevant_ids": ["MAT-001"], "candidates": [{"id": "MAT-001", "text": "VALVULA COMPUERTA ACERO CARBONO 2 INCH CL 150 RF"}, {"id": "MAT-002", "text": "TUBO PVC 4 INCH SCH 40"}]}

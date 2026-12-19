@@ -36,4 +36,7 @@ urlpatterns = [
     path("api/intelligence/", include(("apps.intelligence_service.urls", "intelligence_service"), namespace="intelligence_legacy")),
     path("api/pricing/", include(("apps.pricing_service.urls", "pricing_service"), namespace="pricing_legacy")),
     path("api/analytics/", include(("apps.analytics_service.urls", "analytics_service"), namespace="analytics_legacy")),
+
+    #Reglas de negocio
+    path("api/v1/business-rules/", include("apps.business_rules_service.urls")),
 ]

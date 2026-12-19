@@ -300,38 +300,38 @@ export async function parseBomTemplateExcel(file: File): Promise<BomTemplateRow[
     headers[cellToString(cell.value).toLowerCase()] = colNumber;
   });
 
-  const col = (name: string) => headers[name.toLowerCase()] ?? -1;
+  const col = (...names: string[]) => {
+    for (const name of names) {
+      const idx = headers[name.toLowerCase()];
+      if (idx && idx > 0) return idx;
+    }
+    return -1;
+  };
+
   const rows: BomTemplateRow[] = [];
 
   for (let r = 2; r <= ws.rowCount; r++) {
     const row = ws.getRow(r);
-    const descCorta =
-      col("descripcion_corta") > 0
-        ? cellToString(row.getCell(col("descripcion_corta")).value)
-        : "";
-    const descLarga =
-      col("descripcion_larga") > 0
-        ? cellToString(row.getCell(col("descripcion_larga")).value)
-        : "";
-    const codigoL =
-      col("codigo_L") > 0 ? cellToString(row.getCell(col("codigo_L")).value) : "";
+    const cCorta = col("descripcion_corta", "desc_corta");
+    const cLarga = col("descripcion_larga", "descripcion_larga (opcional)", "desc_larga");
+    const cCodigoL = col("codigo_l", "codigo_l (opcional)", "codigo l");
+    const cItemId = col("item_id", "item");
+    const cCantidad = col("cantidad", "cant");
+    const cUnidad = col("unidad", "uom");
+
+    const descCorta = cCorta > 0 ? cellToString(row.getCell(cCorta).value) : "";
+    const descLarga = cLarga > 0 ? cellToString(row.getCell(cLarga).value) : "";
+    const codigoL = cCodigoL > 0 ? cellToString(row.getCell(cCodigoL).value) : "";
 
     if (!descCorta && !descLarga && !codigoL) continue;
 
     rows.push({
-      item_id:
-        col("item_id") > 0
-          ? cellToString(row.getCell(col("item_id")).value) || r - 1
-          : r - 1,
+      item_id: cItemId > 0 ? cellToString(row.getCell(cItemId).value) || r - 1 : r - 1,
       descripcion_corta: descCorta,
       descripcion_larga: descLarga,
       codigo_L: codigoL,
-      cantidad:
-        col("cantidad") > 0 ? cellToNumber(row.getCell(col("cantidad")).value) : 1,
-      unidad:
-        col("unidad") > 0
-          ? cellToString(row.getCell(col("unidad")).value) || "UND"
-          : "UND",
+      cantidad: cCantidad > 0 ? cellToNumber(row.getCell(cCantidad).value) : 1,
+      unidad: cUnidad > 0 ? cellToString(row.getCell(cUnidad).value) || "UND" : "UND",
       descripcion_combinada: buildCombinedDescription(descCorta, descLarga, codigoL),
     });
   }
