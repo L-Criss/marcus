@@ -226,7 +226,10 @@ class RerankingPipeline:
 
         # Limitar a Top-15 para BGE-Reranker (ahorro del 70% de cómputo frente a Top-50)
         shortlist = compatible_candidates[:15]
-        candidate_texts = [c.texto_breve for c, _ in shortlist]
+        candidate_texts = [
+            f"{c.texto_breve} | {c.texto_largo}".strip(" |") if c.texto_largo else c.texto_breve
+            for c, _ in shortlist
+        ]
         rerank_scores = self.reranker_service.compute_scores(query=query, documents=candidate_texts)
 
         reranker_active = max(rerank_scores, default=0.0) > 0.0

@@ -12,6 +12,7 @@ from .services.excel_parser import ExcelParserService
 from .models import MatchingSession, SessionType, SessionStatus
 from .tasks import process_bom_session_async
 from django.db.models import Count
+from apps.catalog_service.selectors import MaterialSelector
 
 
 class MaterialAnalysisAPI(APIView):
@@ -95,6 +96,15 @@ class MatchingSessionDetailAPI(APIView):
         except MatchingSession.DoesNotExist:
             return Response({"error": "Sesión no encontrada"}, status=status.HTTP_404_NOT_FOUND)
 
+        all_candidate_ids = list(
+            {
+                c.material_id
+                for item in session.items.all()
+                for c in item.candidates.all()
+            }
+        )
+        long_texts_map = MaterialSelector().get_long_texts_by_ids(all_candidate_ids)
+
         items_data = []
         for item in session.items.all():
             candidates = [
@@ -102,6 +112,7 @@ class MatchingSessionDetailAPI(APIView):
                     "material_id": c.material_id,
                     "codigo": c.codigo_snapshot,
                     "texto_breve": c.texto_breve_snapshot,
+                    "texto_largo": long_texts_map.get(c.material_id, ""),
                     "unidad": c.unidad_snapshot,
                     "ranking": c.ranking,
                     "semantic_score": c.score_semantico,

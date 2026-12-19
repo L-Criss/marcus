@@ -5,6 +5,7 @@ from django.contrib.postgres.search import SearchQuery, SearchRank
 from pgvector.django import CosineDistance
 from .models import Material, MaterialStatus
 from .dtos import MaterialSearchResultDTO, MaterialDTO
+import re
 
 
 class MaterialSelector:
@@ -21,6 +22,7 @@ class MaterialSelector:
                 id=m.id,
                 codigo=m.codigo,
                 texto_breve=m.texto_breve,
+                texto_largo=m.texto_largo or "",
                 unidad=m.unidad,
                 categoria_id=m.categoria_id,
                 estado=m.estado,
@@ -52,9 +54,14 @@ class MaterialSelector:
 
         # 2. Ranking Léxico (Top-40)
         lexical_qs: List[Material] = []
-        clean_tokens = [t for t in normalized_text.split() if len(t) >= 2]
+        clean_tokens = [
+            tok for tok in re.findall(r"[A-Za-z0-9]+", normalized_text)
+            if len(tok) >= 2
+        ]
         if clean_tokens:
-            ts_query = SearchQuery(" | ".join(clean_tokens[:12]), search_type="raw", config="simple")
+            # Eliminar duplicados manteniendo el orden y limitar a 12 términos
+            unique_tokens = list(dict.fromkeys(clean_tokens))[:12]
+            ts_query = SearchQuery(" | ".join(unique_tokens), search_type="raw", config="simple")
             lexical_qs = list(
                 base_qs.filter(
                     Q(search_vector=ts_query) | Q(codigo__iexact=normalized_text.strip())
@@ -93,6 +100,7 @@ class MaterialSelector:
                     id=m.id,
                     codigo=m.codigo,
                     texto_breve=m.texto_breve,
+                    texto_largo=m.texto_largo or "",
                     unidad=m.unidad,
                     categoria_id=m.categoria_id,
                     estado=m.estado,
@@ -116,6 +124,7 @@ class MaterialSelector:
             qs = qs.filter(
                 Q(codigo__icontains=q_clean)
                 | Q(texto_breve__icontains=q_clean)
+                | Q(texto_largo__icontains=q_clean)
                 | Q(texto_normalizado__icontains=q_clean)
             )
         if categoria_id is not None:
@@ -204,3 +213,9 @@ class MaterialSelector:
             estado=m.estado,
             atributos=m.atributos or {},
         )
+
+    def get_long_texts_by_ids(self, material_ids: List[int]) -> Dict[int, str]:
+        if not material_ids:
+            return {}
+        rows = Material.objects.filter(id__in=material_ids).values_list("id", "texto_largo")
+        return {mid: (texto or "") for mid, texto in rows}

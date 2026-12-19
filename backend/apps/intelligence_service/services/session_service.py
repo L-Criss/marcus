@@ -67,10 +67,9 @@ class MatchingSessionService:
         self, session: MatchingSession, parsed_items: List[Dict[str, Any]]
     ) -> List[Dict[str, Any]]:
         raw_descriptions = [entry["raw_text"] for entry in parsed_items]
-        target_units = [entry.get("unidad") for entry in parsed_items]
         batch_results = self.orchestrator.process_bom_batch(
             raw_descriptions=raw_descriptions,
-            target_units=target_units,
+            target_units=None,
             limit=5,
         )
 

@@ -122,6 +122,7 @@ class MaterialRepository:
             id=m.id,
             codigo=m.codigo,
             texto_breve=m.texto_breve,
+            texto_largo=m.texto_largo or "",
             texto_normalizado=m.texto_normalizado,
             unidad=m.unidad,
             categoria_id=m.categoria_id,

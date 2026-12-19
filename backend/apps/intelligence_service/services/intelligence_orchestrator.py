@@ -142,10 +142,17 @@ class IntelligenceOrchestrator:
                 missing_for_batch.append(norm_text)
 
         if missing_for_batch:
-            computed_vectors = self.embedding_service.get_embeddings_batch(missing_for_batch)
+            BATCH_SIZE = 16
+            computed_vectors: List[List[float]] = []
+            for start in range(0, len(missing_for_batch), BATCH_SIZE):
+                chunk = missing_for_batch[start : start + BATCH_SIZE]
+                computed_vectors.extend(self.embedding_service.get_embeddings_batch(chunk))
+
             for norm_text, vec in zip(missing_for_batch, computed_vectors):
                 vectors_by_norm[norm_text] = vec
-                self.cache.set_embedding(norm_text, vec)
+                # No cachear vectores dummy de fallback (ej. [0.01, 0.01, ...])
+                if vec and len(set(vec[:16])) > 1:
+                    self.cache.set_embedding(norm_text, vec)
 
         unique_keys = list(dict.fromkeys(zip(normalized_list, units_list)))
         unique_results: Dict[tuple, PipelineResponseDTO] = {}

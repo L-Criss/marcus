@@ -12,8 +12,8 @@ logger = logging.getLogger(__name__)
 class BGERerankerService(RerankerServiceInterface):
     def __init__(self, endpoint_url: Optional[str] = None):
         url = endpoint_url or getattr(settings, "BGE_RERANKER_API_URL", "http://localhost:8081/rerank")
-        timeout = getattr(settings, "ML_HTTP_TIMEOUT_SECONDS", 10)
-        self.client = BaseMLHttpClient(endpoint_url=url, default_timeout=timeout)
+        timeout = getattr(settings, "ML_BATCH_TIMEOUT_SECONDS", 45)
+        self.client = BaseMLHttpClient(endpoint_url=url, default_timeout=timeout, max_retries=0)
 
     def compute_scores(self, query: str, documents: List[str]) -> List[float]:
         if not query or not documents:

@@ -1,16 +1,50 @@
 # backend/apps/catalog_service/services.py
+import logging
+import re
 import uuid
 from typing import List, Optional, Dict, Any
+from django.core.cache import cache
 from shared.exceptions import ValidationError, NotFoundError, InfrastructureError
 from shared.interfaces import EmbeddingServiceInterface
 from .dtos import MaterialCreateDTO, MaterialDTO, MaterialMasterUpdateDTO
 from .repositories import MaterialRepository
 from .models import MaterialStatus
-import logging
-from django.core.cache import cache
 
 logger = logging.getLogger(__name__)
 CATALOG_CACHE_VERSION_KEY = "marcus:catalog_cache_version"
+EMBEDDING_BATCH_SIZE = 16
+
+
+def _clean_texto_largo(texto_largo: Optional[str]) -> str:
+    """Elimina el prefijo redundante 'Texto corto: ... Texto largo:' si proviene de SAP/ERP."""
+    if not texto_largo:
+        return ""
+    match = re.search(r"texto\s+largo\s*:\s*([\s\S]+)", texto_largo, re.IGNORECASE)
+    return (match.group(1) if match else texto_largo).strip()
+
+
+def _build_embedding_text(
+    texto_breve_normalizado: str,
+    texto_largo: Optional[str] = "",
+    atributos: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Construye el texto enriquecido para BGE-M3 combinando Codigo_L, texto breve y texto largo."""
+    partes: List[str] = []
+    if atributos:
+        codigo_l = str(
+            atributos.get("codigo_L")
+            or atributos.get("codigo_l")
+            or atributos.get("Codigo_L")
+            or ""
+        ).strip()
+        if codigo_l:
+            partes.append(f"CODIGO_L: {codigo_l}")
+    if texto_breve_normalizado and texto_breve_normalizado.strip():
+        partes.append(texto_breve_normalizado.strip())
+    largo_limpio = _clean_texto_largo(texto_largo)
+    if largo_limpio:
+        partes.append(largo_limpio)
+    return " | ".join(partes)
 
 
 class CatalogService:
@@ -33,7 +67,7 @@ class CatalogService:
             cache.set(CATALOG_CACHE_VERSION_KEY, new_version, timeout=None)
         except Exception as exc:
             logger.debug("Error incrementando versión de caché del catálogo: %s", str(exc))
-    
+
     @staticmethod
     def _is_valid_embedding(vector: Optional[List[float]], expected_dim: Optional[int] = None) -> bool:
         if not vector:
@@ -48,11 +82,11 @@ class CatalogService:
             return False
         return len(set(vector[:16])) > 1
 
-    def _compute_clean_embedding(self, normalized_text: str) -> Optional[List[float]]:
-        if not self.embedding_service:
+    def _compute_clean_embedding(self, text_for_embedding: str) -> Optional[List[float]]:
+        if not self.embedding_service or not text_for_embedding.strip():
             return None
         try:
-            vector = self.embedding_service.get_embedding(normalized_text)
+            vector = self.embedding_service.get_embedding(text_for_embedding)
             return vector if self._is_valid_embedding(vector) else None
         except InfrastructureError:
             return None
@@ -66,7 +100,8 @@ class CatalogService:
             texto_normalizado = self.knowledge_service.normalize_units(dto.texto_breve)
 
         if dto.embedding is None:
-            dto.embedding = self._compute_clean_embedding(texto_normalizado)
+            emb_text = _build_embedding_text(texto_normalizado, dto.texto_largo, dto.atributos)
+            dto.embedding = self._compute_clean_embedding(emb_text)
         elif not self._is_valid_embedding(dto.embedding):
             dto.embedding = None
 
@@ -122,15 +157,22 @@ class CatalogService:
                     category.schema_atributos, merged_attrs
                 )
 
+        text_changed = bool(dto.texto_breve and dto.texto_breve.strip() != existing.texto_breve)
+        long_changed = bool(dto.texto_largo is not None and dto.texto_largo != (existing.texto_largo or ""))
+        attrs_changed = dto.atributos is not None
+
         new_normalized = None
         new_embedding = None
-        if dto.texto_breve and dto.texto_breve.strip() != existing.texto_breve:
+        if text_changed or long_changed or attrs_changed:
+            effective_breve = dto.texto_breve.strip() if dto.texto_breve else existing.texto_breve
             new_normalized = (
-                self.knowledge_service.normalize_units(dto.texto_breve)
+                self.knowledge_service.normalize_units(effective_breve)
                 if self.knowledge_service
-                else dto.texto_breve.upper().strip()
+                else effective_breve.upper().strip()
             )
-            new_embedding = self._compute_clean_embedding(new_normalized)
+            effective_largo = dto.texto_largo if dto.texto_largo is not None else (existing.texto_largo or "")
+            emb_text = _build_embedding_text(new_normalized, effective_largo, merged_attrs)
+            new_embedding = self._compute_clean_embedding(emb_text)
 
         updated = self.repository.update_master(
             material_id=material_id,
@@ -155,8 +197,19 @@ class CatalogService:
         if self.embedding_service:
             missing_indices = [i for i, d in enumerate(dtos) if d.embedding is None]
             if missing_indices:
-                texts_to_embed = [normalized_texts[i] for i in missing_indices]
-                vectors = self.embedding_service.get_embeddings_batch(texts_to_embed)
+                texts_to_embed = [
+                    _build_embedding_text(
+                        normalized_texts[i],
+                        dtos[i].texto_largo,
+                        dtos[i].atributos,
+                    )
+                    for i in missing_indices
+                ]
+                vectors: List[List[float]] = []
+                for start in range(0, len(texts_to_embed), EMBEDDING_BATCH_SIZE):
+                    batch = texts_to_embed[start : start + EMBEDDING_BATCH_SIZE]
+                    vectors.extend(self.embedding_service.get_embeddings_batch(batch))
+
                 for idx, vec in zip(missing_indices, vectors):
                     dtos[idx].embedding = vec if self._is_valid_embedding(vec) else None
 
@@ -164,7 +217,6 @@ class CatalogService:
         if created_count > 0:
             self._invalidate_matching_cache()
         return created_count
-
 
     def assign_category_to_materials(self, material_ids: List[int], category_id: int) -> int:
         if not material_ids:

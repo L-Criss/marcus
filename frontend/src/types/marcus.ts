@@ -110,6 +110,7 @@ export interface ScoredCandidateDTO {
   material_id: number;
   codigo: string;
   texto_breve: string;
+  texto_largo?: string | null;
   unidad: string;
   ranking?: number;
   semantic_score: number;

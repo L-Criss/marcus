@@ -15,7 +15,19 @@ class ExcelParserService:
 
         df.columns = [str(col).strip().lower() for col in df.columns]
 
-        desc_col = next((c for c in df.columns if any(k in c for k in ["desc", "texto", "material", "item"])), None)
+        # Priorizar columnas reales de descripción antes de caer en 'item'
+        desc_corta_col = next(
+            (c for c in df.columns if any(k in c for k in ["desc_corta", "descripcion_corta", "descripción corta", "texto_breve", "texto breve", "breve"])),
+            None,
+        )
+        desc_larga_col = next(
+            (c for c in df.columns if any(k in c for k in ["desc_larga", "descripcion_larga", "descripción larga", "texto_largo", "texto largo", "larga"])),
+            None,
+        )
+        desc_col = desc_corta_col or next(
+            (c for c in df.columns if any(k in c for k in ["desc", "texto", "material"])),
+            None,
+        )
         if not desc_col:
             raise ValidationError(
                 "No se encontró una columna de descripción ('descripción', 'texto' o 'material') en el archivo Excel."
@@ -26,13 +38,17 @@ class ExcelParserService:
 
         items: List[Dict[str, Any]] = []
         for idx, row in df.iterrows():
-            if pd.notna(row[desc_col]) and str(row[desc_col]).strip():
+            corta = str(row[desc_col]).strip() if pd.notna(row[desc_col]) else ""
+            larga = str(row[desc_larga_col]).strip() if desc_larga_col and pd.notna(row[desc_larga_col]) else ""
+            raw_text = f"{corta} | {larga}".strip(" |") if (corta or larga) else ""
+
+            if raw_text:
                 qty_val = float(row[qty_col]) if qty_col and pd.notna(row[qty_col]) else 1.0
                 uom_val = str(row[uom_col]).strip().upper() if uom_col and pd.notna(row[uom_col]) else "UND"
                 items.append(
                     {
                         "item_id": idx + 1,
-                        "raw_text": str(row[desc_col]).strip(),
+                        "raw_text": raw_text,
                         "cantidad": qty_val,
                         "unidad": uom_val,
                     }
