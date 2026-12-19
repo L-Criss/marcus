@@ -7,6 +7,9 @@ from shared.exceptions import NotFoundError
 from .dtos import MaterialCreateDTO, MaterialMasterUpdateDTO
 from .factories import CatalogFactory
 from .selectors import MaterialSelector
+from django.core.cache import cache
+from .models import Material, MaterialStatus
+from .tasks import compute_missing_embeddings_async, EMBEDDING_JOB_LOCK_KEY
 
 
 class MaterialListCreateAPI(APIView):
@@ -88,14 +91,67 @@ class BulkMaterialCreateAPI(APIView):
                 )
 
             dtos = [MaterialCreateDTO(**item) for item in raw_items]
-            total_created = self.service.bulk_register_materials(dtos)
+            # Guardar al instante en PostgreSQL sin esperar a tei_embeddings
+            total_created = self.service.bulk_register_materials(dtos, compute_embeddings=False)
+
+            if total_created > 0:
+                compute_missing_embeddings_async.delay()
 
             return Response(
                 {
-                    "message": f"Se registraron exitosamente {total_created} materiales.",
+                    "message": f"Se registraron {total_created} materiales. Embeddings en proceso en segundo plano.",
                     "total_created": total_created,
                 },
                 status=status.HTTP_201_CREATED,
             )
         except Exception as e:
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+class EmbeddingStatusAPI(APIView):
+    """Devuelve el progreso real de vectorización (embeddings) del catálogo maestro."""
+
+    def get(self, request) -> Response:
+        base_qs = Material.objects.exclude(estado=MaterialStatus.DEPRECATED)
+        total = base_qs.count()
+        pending = base_qs.filter(embedding__isnull=True).count()
+        completed = total - pending
+        is_running = bool(cache.get(EMBEDDING_JOB_LOCK_KEY))
+        progress_pct = round((completed / total) * 100, 1) if total > 0 else 100.0
+
+        return Response(
+            {
+                "total": total,
+                "completed": completed,
+                "pending": pending,
+                "progress_pct": progress_pct,
+                "is_running": is_running,
+            },
+            status=status.HTTP_200_OK,
+        )
+class EmbeddingResumeAPI(APIView):
+    """Reanuda manualmente la generación de embeddings pendientes en Celery."""
+
+    def post(self, request) -> Response:
+        pending = (
+            Material.objects.filter(embedding__isnull=True)
+            .exclude(estado=MaterialStatus.DEPRECATED)
+            .count()
+        )
+        if pending == 0:
+            return Response(
+                {"status": "completed", "message": "No hay embeddings pendientes."},
+                status=status.HTTP_200_OK,
+            )
+
+        # Si el worker murió inesperadamente dejando el lock, permitir reanudar si no está activo
+        cache.delete(EMBEDDING_JOB_LOCK_KEY)
+        compute_missing_embeddings_async.delay()
+        return Response(
+            {
+                "status": "queued",
+                "pending": pending,
+                "message": f"Se encoló el procesamiento de {pending} embedding(s) pendiente(s).",
+            },
+            status=status.HTTP_202_ACCEPTED,
+        )

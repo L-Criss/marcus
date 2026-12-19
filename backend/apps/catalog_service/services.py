@@ -183,7 +183,11 @@ class CatalogService:
         self._invalidate_matching_cache()
         return updated
 
-    def bulk_register_materials(self, dtos: List[MaterialCreateDTO]) -> int:
+    def bulk_register_materials(
+        self,
+        dtos: List[MaterialCreateDTO],
+        compute_embeddings: bool = True,
+    ) -> int:
         if not dtos:
             return 0
 
@@ -194,7 +198,7 @@ class CatalogService:
             for dto in dtos
         ]
 
-        if self.embedding_service:
+        if compute_embeddings and self.embedding_service:
             missing_indices = [i for i, d in enumerate(dtos) if d.embedding is None]
             if missing_indices:
                 texts_to_embed = [

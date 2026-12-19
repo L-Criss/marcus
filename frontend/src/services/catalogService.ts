@@ -56,4 +56,24 @@ export const catalogService = {
       }
     );
   },
+
+  getEmbeddingsStatus() {
+    return apiRequest<{
+      total: number;
+      completed: number;
+      pending: number;
+      progress_pct: number;
+      is_running: boolean;
+    }>("/catalog/materials/embeddings-status/");
+  },
+
+  resumeEmbeddings() {
+    return apiRequest<{
+      status: string;
+      pending?: number;
+      message: string;
+    }>("/catalog/materials/embeddings-resume/", {
+      method: "POST",
+    });
+  },
 };

@@ -3,18 +3,11 @@ FROM node:22.16.0-alpine3.22
 
 WORKDIR /app
 
-# Copiar archivos de dependencias
 COPY frontend/package*.json ./
 
-# Instalar dependencias con reintentos ante problemas de red
-RUN npm ci \
-    --fetch-retries=5 \
-    --fetch-timeout=600000 \
-    --fetch-retry-mintimeout=20000 \
-    --fetch-retry-maxtimeout=120000
+RUN npm ci
 
-# Copiar código fuente
-COPY frontend/ .
+COPY frontend .
 
 EXPOSE 3000
 

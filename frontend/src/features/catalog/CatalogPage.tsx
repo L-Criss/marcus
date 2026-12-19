@@ -9,6 +9,7 @@ import type { CategoryDTO, MaterialDTO } from "../../types/marcus";
 import { MaterialStatusBadge } from "../../components/ui/StatusBadge";
 import { EmptyState, ErrorState, LoadingState } from "../../components/ui/EmptyState";
 import { CatalogImportPanel } from "../../components/catalog/CatalogImportPanel";
+import { useCatalogUpload } from "../../context/CatalogUploadContext";
 
 const PAGE_SIZE = 25;
 
@@ -21,6 +22,12 @@ function cleanTextoLargo(textoLargo?: string): string {
 }
 
 export default function CatalogPage() {
+  const {
+    syncing: uploadingCatalog,
+    progressPct: uploadPct,
+    progressText: uploadText,
+  } = useCatalogUpload();
+
   const [items, setItems] = useState<CatalogRow[]>([]);
   const [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0);
@@ -34,6 +41,14 @@ export default function CatalogPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showImport, setShowImport] = useState(false);
+  const [resumingEmbeddings, setResumingEmbeddings] = useState(false);
+  const [embStatus, setEmbStatus] = useState<{
+    total: number;
+    completed: number;
+    pending: number;
+    progress_pct: number;
+    is_running: boolean;
+  } | null>(null);
 
   useEffect(() => {
     knowledgeService
@@ -44,11 +59,43 @@ export default function CatalogPage() {
       });
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    const checkStatus = () => {
+      catalogService
+        .getEmbeddingsStatus()
+        .then((res) => {
+          if (active) setEmbStatus(res);
+        })
+        .catch(() => {
+          // reintenta en el siguiente ciclo
+        });
+    };
+
+    checkStatus();
+    const timer = window.setInterval(checkStatus, 3000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const handleResumeEmbeddings = () => {
+    setResumingEmbeddings(true);
+    catalogService
+      .resumeEmbeddings()
+      .then(() => catalogService.getEmbeddingsStatus())
+      .then((res) => setEmbStatus(res))
+      .catch(() => {
+        // reintenta en el siguiente ciclo
+      })
+      .finally(() => setResumingEmbeddings(false));
+  };
+
   const loadMaterials = () => {
     setLoading(true);
     setError(null);
 
-    // Si está activa la Búsqueda IA y hay texto de búsqueda, usar el pipeline de intelligence_service
     if (useAiSearch && appliedQuery.trim().length >= 3) {
       intelligenceService
         .analyzeSingle(appliedQuery.trim(), 20)
@@ -121,6 +168,135 @@ export default function CatalogPage() {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      {uploadingCatalog && (
+        <div
+          className="panel"
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: 8,
+            borderColor: "rgba(34, 197, 94, 0.45)",
+            background: "rgba(34, 197, 94, 0.05)",
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: 8,
+            }}
+          >
+            <div style={{ fontSize: 13, fontWeight: 600 }}>{uploadText}</div>
+            <span
+              className="mono"
+              style={{
+                fontSize: 14,
+                fontWeight: 700,
+                color: "var(--status-success)",
+              }}
+            >
+              {uploadPct}%
+            </span>
+          </div>
+
+          <div
+            style={{
+              width: "100%",
+              height: 8,
+              borderRadius: 999,
+              background: "rgba(148, 163, 184, 0.2)",
+              overflow: "hidden",
+            }}
+          >
+            <div
+              style={{
+                width: `${uploadPct}%`,
+                height: "100%",
+                borderRadius: 999,
+                background: "var(--status-success)",
+                transition: "width 0.3s ease",
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {embStatus && embStatus.pending > 0 && (
+        <div
+          className="panel"
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: 8,
+            borderColor: "rgba(56, 189, 248, 0.45)",
+            background: "rgba(56, 189, 248, 0.05)",
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: 8,
+            }}
+          >
+            <div style={{ fontSize: 13, fontWeight: 600 }}>
+              {embStatus.is_running
+                ? "Generando embeddings en segundo plano"
+                : "Embeddings en pausa / detenidos"}{" "}
+              · {embStatus.completed} / {embStatus.total} listos (
+              {embStatus.pending} pendientes)
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+             
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={resumingEmbeddings}
+                  onClick={handleResumeEmbeddings}
+                >
+                  {resumingEmbeddings ? "Reanudando..." : "Reanudar"}
+                </button>
+  
+              <span
+                className="mono"
+                style={{
+                  fontSize: 14,
+                  fontWeight: 700,
+                  color: "var(--accent-primary)",
+                }}
+              >
+                {embStatus.progress_pct}%
+              </span>
+            </div>
+          </div>
+
+          <div
+            style={{
+              width: "100%",
+              height: 8,
+              borderRadius: 999,
+              background: "rgba(148, 163, 184, 0.2)",
+              overflow: "hidden",
+            }}
+          >
+            <div
+              style={{
+                width: `${embStatus.progress_pct}%`,
+                height: "100%",
+                borderRadius: 999,
+                background:
+                  "linear-gradient(90deg, var(--accent-primary), var(--accent-ai))",
+                transition: "width 0.5s ease",
+              }}
+            />
+          </div>
+        </div>
+      )}
+
       <div className="panel">
         <form
           onSubmit={handleSearch}

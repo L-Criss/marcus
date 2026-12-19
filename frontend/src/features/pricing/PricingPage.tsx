@@ -1,8 +1,9 @@
 // frontend/src/features/pricing/PricingPage.tsx
 import React, { useRef, useState } from "react";
-import { Boxes, CheckCircle2, DollarSign, Search, Upload } from "lucide-react";
+import { Boxes, CheckCircle2, DollarSign, Search, Sparkles, Upload } from "lucide-react";
 import { pricingService } from "../../services/pricingService";
 import { catalogService } from "../../services/catalogService";
+import { intelligenceService } from "../../services/intelligenceService";
 import {
   buildPricingCsvFile,
   extractUniqueMaterials,
@@ -12,48 +13,75 @@ import {
 } from "../../utils/erpExcelAdapter";
 import type {
   BulkPurchaseUploadResultDTO,
+  MaterialDTO,
   PricingMetricsDTO,
 } from "../../types/marcus";
 import { PricingBadge } from "../../components/ui/PricingBadge";
+import { useCatalogUpload } from "../../context/CatalogUploadContext";
+
+const PURCHASE_BATCH_SIZE = 500;
+
+interface LookupCandidate {
+  id: number;
+  codigo: string;
+  texto_breve: string;
+  ai_score?: number;
+}
 
 export default function PricingPage() {
+  const {
+    syncing: syncingMaster,
+    progressPct: masterPct,
+    progressText: masterText,
+    error: masterError,
+    success: masterSuccess,
+    startUpload: startMasterUpload,
+    clearMessages: clearMasterMessages,
+  } = useCatalogUpload();
+
   // Estado importador ERP unificado
   const [erpFile, setErpFile] = useState<File | null>(null);
   const [erpRows, setErpRows] = useState<ErpHistoryRow[]>([]);
   const [uniqueMaterials, setUniqueMaterials] = useState<UniqueMaterialPayload[]>([]);
   const [parsingErp, setParsingErp] = useState(false);
 
-  const [syncingMaster, setSyncingMaster] = useState(false);
-  const [masterSyncMsg, setMasterSyncMsg] = useState<string | null>(null);
-
+  // Estado barra de progreso para subida de compras (CSV por lotes)
   const [uploadingPurchases, setUploadingPurchases] = useState(false);
+  const [purchasePct, setPurchasePct] = useState(0);
+  const [purchaseText, setPurchaseText] = useState("");
   const [uploadResult, setUploadResult] =
     useState<BulkPurchaseUploadResultDTO | null>(null);
 
-  // Estado consulta puntual
-  const [materialIdQuery, setMaterialIdQuery] = useState("");
+  // Estado consulta puntual por Código o Descripción (IA)
+  const [lookupQuery, setLookupQuery] = useState("");
+  const [useAiLookup, setUseAiLookup] = useState(false);
   const [lookupLoading, setLookupLoading] = useState(false);
-  const [lookupResult, setLookupResult] = useState<PricingMetricsDTO | null>(
-    null
-  );
+  const [lookupCandidates, setLookupCandidates] = useState<LookupCandidate[]>([]);
+  const [selectedMaterial, setSelectedMaterial] = useState<LookupCandidate | null>(null);
+  const [lookupResult, setLookupResult] = useState<PricingMetricsDTO | null>(null);
 
-  const [error, setError] = useState<string | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
+  const error = localError || masterError;
   const validPurchaseCount = erpRows.filter((r) => r.tiene_pedido).length;
   const skippedPurchaseCount = erpRows.length - validPurchaseCount;
+  const isMasterCompleted = !syncingMaster && masterPct === 100 && uniqueMaterials.length > 0;
+  const isPurchasesCompleted = !uploadingPurchases && purchasePct === 100 && uploadResult !== null;
 
   const handleSelectErpFile = async (selected: File | null) => {
-    setError(null);
-    setMasterSyncMsg(null);
+    setLocalError(null);
+    clearMasterMessages();
     setUploadResult(null);
+    setPurchasePct(0);
+    setPurchaseText("");
     setErpRows([]);
     setUniqueMaterials([]);
     setErpFile(selected);
     if (!selected) return;
 
     if (!selected.name.toLowerCase().endsWith(".xlsx")) {
-      setError("Para la lectura automática ERP selecciona un archivo .xlsx.");
+      setLocalError("Para la lectura automática ERP selecciona un archivo .xlsx.");
       return;
     }
 
@@ -63,7 +91,7 @@ export default function PricingPage() {
       setErpRows(parsed);
       setUniqueMaterials(extractUniqueMaterials(parsed));
     } catch (err) {
-      setError(
+      setLocalError(
         err instanceof Error
           ? err.message
           : "No se pudo leer el archivo Excel ERP."
@@ -73,71 +101,62 @@ export default function PricingPage() {
     }
   };
 
-  const handleSyncMasterOnlyNew = async () => {
+  const handleSyncMasterOnlyNew = () => {
     if (uniqueMaterials.length === 0) return;
-    setSyncingMaster(true);
-    setError(null);
-    setMasterSyncMsg(null);
-    try {
-      // Traer códigos existentes paginando de 200 en 200
-      const existingCodes = new Set<string>();
-      let offset = 0;
-      const limit = 200;
-      while (true) {
-        const res = await catalogService.list({ limit, offset });
-        for (const m of res.results) {
-          existingCodes.add(String(m.codigo).trim());
-        }
-        if (offset + res.results.length >= res.total || res.results.length === 0) {
-          break;
-        }
-        offset += limit;
-      }
-
-      const onlyNew = uniqueMaterials.filter(
-        (m) => !existingCodes.has(m.codigo.trim())
-      );
-
-      if (onlyNew.length === 0) {
-        setMasterSyncMsg(
-          `Todos los ${uniqueMaterials.length} materiales únicos ya existen en la base de datos.`
-        );
-        return;
-      }
-
-      const created = await catalogService.bulkCreate(onlyNew);
-      setMasterSyncMsg(
-        `Master sincronizado: ${created.total_created} materiales nuevos creados (${
-          uniqueMaterials.length - onlyNew.length
-        } ya existían).`
-      );
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Error sincronizando materiales nuevos en el catálogo."
-      );
-    } finally {
-      setSyncingMaster(false);
-    }
+    setLocalError(null);
+    startMasterUpload(uniqueMaterials);
   };
 
   const handleUploadNormalizedPurchases = async () => {
-    if (validPurchaseCount === 0) {
-      setError("No hay filas con Pedido de Compra y Precio > 0 para subir.");
+    const validRows = erpRows.filter((r) => r.tiene_pedido);
+    if (validRows.length === 0) {
+      setLocalError("No hay filas con Pedido de Compra y Precio > 0 para subir.");
       return;
     }
+
     setUploadingPurchases(true);
-    setError(null);
+    setLocalError(null);
     setUploadResult(null);
+    setPurchasePct(0);
+    setPurchaseText("Preparando lotes de historial de compras...");
+
+    const totalBatches = Math.ceil(validRows.length / PURCHASE_BATCH_SIZE);
+    let totalRecibidos = 0;
+    let totalInsertados = 0;
+    let processed = 0;
+    const codigosNoEncontrados = new Set<string>();
+
     try {
-      const csvFile = buildPricingCsvFile(erpRows);
-      const res = await pricingService.uploadPurchaseHistoryFile(csvFile);
-      setUploadResult(res);
+      for (let i = 0; i < totalBatches; i++) {
+        const chunk = validRows.slice(
+          i * PURCHASE_BATCH_SIZE,
+          (i + 1) * PURCHASE_BATCH_SIZE
+        );
+        setPurchaseText(
+          `Subiendo compras lote ${i + 1} de ${totalBatches} (${processed} / ${validRows.length})...`
+        );
+
+        const csvFile = buildPricingCsvFile(chunk);
+        const res = await pricingService.uploadPurchaseHistoryFile(csvFile);
+
+        totalRecibidos += res.total_recibidos;
+        totalInsertados += res.total_insertados;
+        res.codigos_no_encontrados.forEach((c) => codigosNoEncontrados.add(c));
+
+        processed += chunk.length;
+        setPurchasePct(Math.round((processed / validRows.length) * 100));
+      }
+
+      setUploadResult({
+        total_recibidos: totalRecibidos,
+        total_insertados: totalInsertados,
+        codigos_no_encontrados: Array.from(codigosNoEncontrados),
+      });
+      setPurchaseText("Historial de compras cargado al 100%.");
     } catch (err) {
-      setError(
+      setLocalError(
         err instanceof Error
-          ? err.message
+          ? `Error tras procesar ${processed} compras: ${err.message}`
           : "Error subiendo el historial de compras normalizado."
       );
     } finally {
@@ -145,21 +164,73 @@ export default function PricingPage() {
     }
   };
 
-  const handleLookup = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const id = materialIdQuery.trim();
-    if (!id) return;
+  const fetchPricingForMaterial = async (mat: LookupCandidate) => {
+    setSelectedMaterial(mat);
     setLookupLoading(true);
-    setError(null);
+    setLocalError(null);
     setLookupResult(null);
     try {
-      const res = await pricingService.getMaterialPricing(id);
+      const res = await pricingService.getMaterialPricing(String(mat.id));
       setLookupResult(res);
     } catch (err) {
-      setError(
+      setLocalError(
         err instanceof Error
           ? err.message
-          : "No se pudo consultar el historial de precios para ese ID."
+          : `No se pudo consultar el historial de precios para ${mat.codigo}.`
+      );
+    } finally {
+      setLookupLoading(false);
+    }
+  };
+
+  const handleLookup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const q = lookupQuery.trim();
+    if (!q) return;
+
+    setLookupLoading(true);
+    setLocalError(null);
+    setLookupResult(null);
+    setLookupCandidates([]);
+    setSelectedMaterial(null);
+
+    try {
+      let candidates: LookupCandidate[] = [];
+
+      if (useAiLookup && q.length >= 3) {
+        const res = await intelligenceService.analyzeSingle(q, 5);
+        candidates = res.resultados.map((cand) => ({
+          id: cand.material_id,
+          codigo: cand.codigo,
+          texto_breve: cand.texto_breve,
+          ai_score: cand.final_score,
+        }));
+      } else {
+        const res = await catalogService.list({ q, limit: 5, offset: 0 });
+        candidates = res.results.map((m: MaterialDTO) => ({
+          id: m.id,
+          codigo: m.codigo,
+          texto_breve: m.texto_breve,
+        }));
+      }
+
+      if (candidates.length === 0) {
+        setLocalError(
+          useAiLookup
+            ? "La IA no encontró materiales similares para esa descripción."
+            : "No se encontró ningún material con ese código o texto."
+        );
+        return;
+      }
+
+      setLookupCandidates(candidates);
+      // Consultar automáticamente el primer resultado (o el único si es código exacto)
+      await fetchPricingForMaterial(candidates[0]);
+    } catch (err) {
+      setLocalError(
+        err instanceof Error
+          ? err.message
+          : "Error buscando el material para consultar su precio."
       );
     } finally {
       setLookupLoading(false);
@@ -169,7 +240,107 @@ export default function PricingPage() {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
       {error && <div className="alert alert-error">{error}</div>}
-      {masterSyncMsg && <div className="alert alert-success">{masterSyncMsg}</div>}
+      {masterSuccess && <div className="alert alert-success">{masterSuccess}</div>}
+
+      {syncingMaster && (
+        <div
+          className="panel"
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: 8,
+            borderColor: "rgba(34, 197, 94, 0.45)",
+            background: "rgba(34, 197, 94, 0.05)",
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: 8,
+            }}
+          >
+            <div style={{ fontSize: 13, fontWeight: 600 }}>{masterText}</div>
+            <span
+              className="mono"
+              style={{ fontSize: 14, fontWeight: 700, color: "var(--status-success)" }}
+            >
+              {masterPct}%
+            </span>
+          </div>
+          <div
+            style={{
+              width: "100%",
+              height: 8,
+              borderRadius: 999,
+              background: "rgba(148, 163, 184, 0.2)",
+              overflow: "hidden",
+            }}
+          >
+            <div
+              style={{
+                width: `${masterPct}%`,
+                height: "100%",
+                borderRadius: 999,
+                background: "var(--status-success)",
+                transition: "width 0.3s ease",
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {uploadingPurchases && (
+        <div
+          className="panel"
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: 8,
+            borderColor: "rgba(56, 189, 248, 0.45)",
+            background: "rgba(56, 189, 248, 0.05)",
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: 8,
+            }}
+          >
+            <div style={{ fontSize: 13, fontWeight: 600 }}>{purchaseText}</div>
+            <span
+              className="mono"
+              style={{ fontSize: 14, fontWeight: 700, color: "var(--accent-primary)" }}
+            >
+              {purchasePct}%
+            </span>
+          </div>
+          <div
+            style={{
+              width: "100%",
+              height: 8,
+              borderRadius: 999,
+              background: "rgba(148, 163, 184, 0.2)",
+              overflow: "hidden",
+            }}
+          >
+            <div
+              style={{
+                width: `${purchasePct}%`,
+                height: "100%",
+                borderRadius: 999,
+                background: "linear-gradient(90deg, var(--accent-primary), var(--accent-ai))",
+                transition: "width 0.3s ease",
+              }}
+            />
+          </div>
+        </div>
+      )}
 
       <div className="grid-2">
         <section className="panel" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
@@ -237,20 +408,28 @@ export default function PricingPage() {
                 <button
                   type="button"
                   className="btn btn-secondary"
-                  disabled={syncingMaster}
+                  disabled={syncingMaster || isMasterCompleted}
                   onClick={handleSyncMasterOnlyNew}
                 >
                   <Boxes size={15} />
-                  {syncingMaster ? "Sincronizando..." : "1. Sincronizar Master (solo nuevos)"}
+                  {syncingMaster
+                    ? `Sincronizando (${masterPct}%)...`
+                    : isMasterCompleted
+                    ? "1. Master sincronizado (100%)"
+                    : "1. Sincronizar Master (solo nuevos)"}
                 </button>
                 <button
                   type="button"
                   className="btn btn-primary"
-                  disabled={uploadingPurchases || validPurchaseCount === 0}
+                  disabled={uploadingPurchases || validPurchaseCount === 0 || isPurchasesCompleted}
                   onClick={handleUploadNormalizedPurchases}
                 >
                   <CheckCircle2 size={15} />
-                  {uploadingPurchases ? "Subiendo compras..." : "2. Subir Historial de Compras"}
+                  {uploadingPurchases
+                    ? `Subiendo (${purchasePct}%)...`
+                    : isPurchasesCompleted
+                    ? "2. Compras cargadas (100%)"
+                    : "2. Subir Historial de Compras"}
                 </button>
               </div>
             </>
@@ -280,36 +459,94 @@ export default function PricingPage() {
             <div>
               <h2 className="panel-title">
                 <Search size={16} color="var(--status-warning)" />
-                Consulta Puntual por Material ID
+                Consulta Puntual por Código o Descripción (IA)
               </h2>
               <p className="panel-subtitle">
-                Verifica estado de historial, confianza y referencia de familia
+                Verifica estado de historial, confianza y referencia de familia sin usar ID interno
               </p>
             </div>
           </div>
 
-          <form onSubmit={handleLookup} style={{ display: "flex", gap: 10 }}>
-            <input
-              className="input mono"
-              value={materialIdQuery}
-              onChange={(e) => setMaterialIdQuery(e.target.value)}
-              placeholder="Ej: 42"
-            />
-            <button type="submit" className="btn btn-secondary" disabled={lookupLoading}>
-              <Search size={14} />
-              {lookupLoading ? "Consultando..." : "Consultar"}
-            </button>
+          <form onSubmit={handleLookup} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <div style={{ display: "flex", gap: 10 }}>
+              <input
+                className="input"
+                value={lookupQuery}
+                onChange={(e) => setLookupQuery(e.target.value)}
+                placeholder={
+                  useAiLookup
+                    ? "Ej: Espárrago 5/8 x 100mm ASTM A193 B7..."
+                    : "Ej: MAT-001, VALVULA..."
+                }
+              />
+              <button type="submit" className="btn btn-primary" disabled={lookupLoading}>
+                {useAiLookup ? <Sparkles size={14} /> : <Search size={14} />}
+                {lookupLoading ? "Consultando..." : "Consultar"}
+              </button>
+            </div>
+            <label
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+                fontSize: 12,
+                color: useAiLookup ? "var(--accent-ai)" : "var(--text-secondary)",
+                cursor: "pointer",
+                fontWeight: useAiLookup ? 600 : 400,
+                width: "fit-content",
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={useAiLookup}
+                onChange={(e) => setUseAiLookup(e.target.checked)}
+              />
+              <Sparkles size={14} />
+              Buscar por descripción usando IA
+            </label>
           </form>
 
-          {lookupResult && (
+          {lookupCandidates.length > 1 && (
+            <div style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 6 }}>
+              <div style={{ fontSize: 11, color: "var(--text-muted)", fontWeight: 600 }}>
+                COINCIDENCIAS ENCONTRADAS ({lookupCandidates.length}):
+              </div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                {lookupCandidates.map((cand) => {
+                  const active = selectedMaterial?.id === cand.id;
+                  return (
+                    <button
+                      key={cand.id}
+                      type="button"
+                      className={`btn btn-sm ${active ? "btn-primary" : "btn-secondary"}`}
+                      onClick={() => fetchPricingForMaterial(cand)}
+                    >
+                      <span className="mono">{cand.codigo}</span>
+                      {cand.ai_score != null && (
+                        <span style={{ opacity: 0.85 }}>({cand.ai_score.toFixed(2)})</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {lookupResult && selectedMaterial && (
             <div style={{ marginTop: 16, display: "flex", flexDirection: "column", gap: 12 }}>
+              <div style={{ fontSize: 13 }}>
+                <strong className="mono" style={{ color: "var(--accent-primary)" }}>
+                  {selectedMaterial.codigo}
+                </strong>{" "}
+                — {selectedMaterial.texto_breve}
+              </div>
               <PricingBadge pricing={lookupResult} />
               <div className="table-wrap">
                 <table className="data-table">
                   <tbody>
                     <tr>
-                      <td style={{ color: "var(--text-secondary)" }}>Material ID</td>
-                      <td className="mono">{lookupResult.material_id}</td>
+                      <td style={{ color: "var(--text-secondary)" }}>Código Material</td>
+                      <td className="mono">{selectedMaterial.codigo}</td>
                     </tr>
                     <tr>
                       <td style={{ color: "var(--text-secondary)" }}>Último precio</td>

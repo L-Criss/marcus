@@ -13,8 +13,8 @@ import {
 } from "lucide-react";
 import { intelligenceService } from "../../services/intelligenceService";
 import { learningService } from "../../services/learningService";
+import { pricingService } from "../../services/pricingService";
 import {
-  buildCombinedDescription,
   downloadBomTemplateExcel,
   exportMatchingResultsExcel,
   parseBomTemplateExcel,
@@ -25,6 +25,7 @@ import type {
   BomItemSummary,
   BulkBomAsyncResponse,
   BulkBomSyncResponse,
+  PricingMetricsDTO,
   ScoredCandidateDTO,
   SingleAnalyzeResponse,
 } from "../../types/marcus";
@@ -56,13 +57,15 @@ export default function BomUploadPage() {
   const [almacenFilter, setAlmacenFilter] = useState("A008");
   const [incluirSinAlmacen, setIncluirSinAlmacen] = useState(true);
 
-  // Estado modo individual
-  const [descCorta, setDescCorta] = useState("");
-  const [descLarga, setDescLarga] = useState("");
+  // Estado modo individual (unificado hasta 2000 caracteres)
+  const [descripcion, setDescripcion] = useState("");
   const [singleResult, setSingleResult] = useState<SingleAnalyzeResponse | null>(
     null
   );
   const [singleLoading, setSingleLoading] = useState(false);
+  const [pricingMap, setPricingMap] = useState<Record<number, PricingMetricsDTO>>(
+    {}
+  );
 
   // Estado modo masivo BOM
   const [file, setFile] = useState<File | null>(null);
@@ -123,7 +126,6 @@ export default function BomUploadPage() {
     return () => window.clearInterval(interval);
   }, [sessionStatus, sessionId]);
 
-
   useEffect(() => {
     if (sessionStatus !== "PROCESSING") {
       if (bomItems.length > 0) setProgressPct(100);
@@ -131,7 +133,6 @@ export default function BomUploadPage() {
     }
 
     setProgressPct((prev) => (prev < 5 ? 5 : prev));
-    // Estimación suave (~2.5s por ítem en CPU, tope visual en 95% hasta que el backend confirme)
     const estimatedSeconds = Math.max(15, (totalQueuedItems || 10) * 2.5);
     const stepPerSecond = 90 / estimatedSeconds;
 
@@ -166,17 +167,38 @@ export default function BomUploadPage() {
 
   const handleAnalyzeSingle = async (e: React.FormEvent) => {
     e.preventDefault();
-    const combined = buildCombinedDescription(descCorta, descLarga);
-    if (combined.length < 3) {
+    const text = descripcion.trim();
+    if (text.length < 3) {
       setError("Ingresa al menos una descripción técnica de 3 caracteres.");
       return;
     }
     setSingleLoading(true);
     setError(null);
     setFeedbackBanner(null);
+    setPricingMap({});
     try {
-      const res = await intelligenceService.analyzeSingle(combined, 10);
+      const res = await intelligenceService.analyzeSingle(text, 10);
       setSingleResult(res);
+
+      // Consultar métricas económicas actualizadas en paralelo
+      const entries = await Promise.all(
+        res.resultados.map(async (cand) => {
+          try {
+            const metrics = await pricingService.getMaterialPricing(
+              String(cand.material_id)
+            );
+            return [cand.material_id, metrics] as const;
+          } catch {
+            return null;
+          }
+        })
+      );
+
+      const nextMap: Record<number, PricingMetricsDTO> = {};
+      for (const entry of entries) {
+        if (entry) nextMap[entry[0]] = entry[1];
+      }
+      setPricingMap(nextMap);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Error analizando la descripción."
@@ -434,7 +456,8 @@ export default function BomUploadPage() {
           nuevo_codigo_provisional: null,
           nueva_unidad: selectedCand.unidad || "UND",
         });
-        acceptedIds[item.matching_item_id] = res.material_final_id ?? selectedCand.material_id;
+        acceptedIds[item.matching_item_id] =
+          res.material_final_id ?? selectedCand.material_id;
         okCount += 1;
       }
 
@@ -464,9 +487,15 @@ export default function BomUploadPage() {
     }
   };
 
-  const pendingCount = bomItems.filter((i) => i.estado_decision === "PENDING").length;
-  const matchedCount = bomItems.filter((i) => i.estado_decision === "MATCHED").length;
-  const newCodeCount = bomItems.filter((i) => i.estado_decision === "NEW_CODE_REQUIRED").length;
+  const pendingCount = bomItems.filter(
+    (i) => i.estado_decision === "PENDING"
+  ).length;
+  const matchedCount = bomItems.filter(
+    (i) => i.estado_decision === "MATCHED"
+  ).length;
+  const newCodeCount = bomItems.filter(
+    (i) => i.estado_decision === "NEW_CODE_REQUIRED"
+  ).length;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
@@ -498,14 +527,23 @@ export default function BomUploadPage() {
           </button>
         </div>
 
-        <div style={{ display: "flex", gap: 10, alignItems: "flex-end", flexWrap: "wrap" }}>
+        <div
+          style={{
+            display: "flex",
+            gap: 10,
+            alignItems: "flex-end",
+            flexWrap: "wrap",
+          }}
+        >
           <div style={{ width: 110 }}>
             <label className="form-label">Centro</label>
             <input
               className="input mono"
               maxLength={4}
               value={centroFilter}
-              onChange={(e) => setCentroFilter(e.target.value.replace(/\D/g, "").slice(0, 4))}
+              onChange={(e) =>
+                setCentroFilter(e.target.value.replace(/\D/g, "").slice(0, 4))
+              }
               placeholder="8101"
             />
           </div>
@@ -515,7 +553,9 @@ export default function BomUploadPage() {
               className="input mono"
               maxLength={4}
               value={almacenFilter}
-              onChange={(e) => setAlmacenFilter(e.target.value.toUpperCase().slice(0, 4))}
+              onChange={(e) =>
+                setAlmacenFilter(e.target.value.toUpperCase().slice(0, 4))
+              }
               placeholder="A008"
             />
           </div>
@@ -541,35 +581,58 @@ export default function BomUploadPage() {
       </div>
 
       {error && <div className="alert alert-error">{error}</div>}
-      {feedbackBanner && <div className="alert alert-success">{feedbackBanner}</div>}
+      {feedbackBanner && (
+        <div className="alert alert-success">{feedbackBanner}</div>
+      )}
 
       {/* MODO INDIVIDUAL */}
       {mode === "single" && (
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
           <section className="panel">
-            <form onSubmit={handleAnalyzeSingle} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              <div className="grid-2" style={{ gap: 10 }}>
-                <div>
-                  <label className="form-label">Descripción corta</label>
-                  <input
-                    className="input"
-                    value={descCorta}
-                    onChange={(e) => setDescCorta(e.target.value)}
-                    placeholder='Ej: ESPARRAGO 5/8"X100MM A193-B7'
-                  />
+            <form
+              onSubmit={handleAnalyzeSingle}
+              style={{ display: "flex", flexDirection: "column", gap: 10 }}
+            >
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                  }}
+                >
+                  <label className="form-label" style={{ marginBottom: 0 }}>
+                    Descripción técnica del material (corta o larga)
+                  </label>
+                  <span
+                    className="mono"
+                    style={{
+                      fontSize: 11,
+                      color:
+                        descripcion.length >= 1900
+                          ? "var(--status-warning)"
+                          : "var(--text-muted)",
+                    }}
+                  >
+                    {descripcion.length} / 2000
+                  </span>
                 </div>
-                <div>
-                  <label className="form-label">Descripción larga (opcional)</label>
-                  <input
-                    className="input"
-                    value={descLarga}
-                    onChange={(e) => setDescLarga(e.target.value)}
-                    placeholder='Ej: ESPARRAGO + 2T Ø 5/8" x 100MM ASTM A-193 Gr. B7 / A-194 Gr. 2H'
-                  />
-                </div>
+                <textarea
+                  className="input"
+                  rows={4}
+                  maxLength={2000}
+                  value={descripcion}
+                  onChange={(e) => setDescripcion(e.target.value)}
+                  placeholder='Ej: ESPARRAGO + 2T Ø 5/8" x 100MM ASTM A-193 Gr. B7 / A-194 Gr. 2H, o pega aquí la ficha técnica completa...'
+                  style={{ resize: "vertical", minHeight: 96, lineHeight: 1.45 }}
+                />
               </div>
               <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                <button type="submit" className="btn btn-primary" disabled={singleLoading}>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={singleLoading}
+                >
                   <Sparkles size={15} />
                   {singleLoading ? "Analizando..." : "Analizar material"}
                 </button>
@@ -580,49 +643,107 @@ export default function BomUploadPage() {
           {singleResult && (
             <>
               <section className="panel">
-                <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    flexWrap: "wrap",
+                    gap: 10,
+                  }}
+                >
                   <div>
-                    <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                    <div
+                      style={{ fontSize: 12, color: "var(--text-secondary)" }}
+                    >
                       Descripción normalizada
                     </div>
-                    <div className="mono" style={{ fontWeight: 600, marginTop: 2 }}>
+                    <div
+                      className="mono"
+                      style={{ fontWeight: 600, marginTop: 2 }}
+                    >
                       {singleResult.consulta_normalizada}
                     </div>
                   </div>
-                  <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      gap: 8,
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                    }}
+                  >
                     <span className="badge badge-ai">
                       Categoría: {singleResult.categoria_identificada}
                     </span>
-                    <DecisionStatusBadge status={singleResult.estado_decision} />
+                    <DecisionStatusBadge
+                      status={singleResult.estado_decision}
+                    />
                   </div>
                 </div>
               </section>
 
-              <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div
+                style={{ display: "flex", flexDirection: "column", gap: 12 }}
+              >
                 {singleResult.resultados.map((cand, idx) => {
                   const largoMaster = cleanTextoLargo(cand.texto_largo);
+                  const p = pricingMap[cand.material_id] ?? cand.pricing_info;
+                  const fmt = (val?: string | number | null) => {
+                    if (val == null || val === "") return "—";
+                    const num = Number(val);
+                    if (Number.isNaN(num)) return String(val);
+                    return `${num.toFixed(2)} ${p?.moneda ?? ""}`.trim();
+                  };
+
                   return (
                     <div
                       key={cand.material_id}
                       className="panel"
                       style={{
                         borderColor:
-                          idx === 0 ? "rgba(56, 189, 248, 0.55)" : "var(--border-color)",
+                          idx === 0
+                            ? "rgba(56, 189, 248, 0.55)"
+                            : "var(--border-color)",
                         display: "flex",
                         flexDirection: "column",
                         gap: 10,
                       }}
                     >
-                      <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          gap: 12,
+                          flexWrap: "wrap",
+                        }}
+                      >
                         <div style={{ flex: "1 1 320px" }}>
-                          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                            <span className="badge badge-neutral">#{idx + 1}</span>
-                            <span className="mono" style={{ color: "var(--accent-primary)", fontWeight: 700 }}>
+                          <div
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 8,
+                            }}
+                          >
+                            <span className="badge badge-neutral">
+                              #{idx + 1}
+                            </span>
+                            <span
+                              className="mono"
+                              style={{
+                                color: "var(--accent-primary)",
+                                fontWeight: 700,
+                              }}
+                            >
                               {cand.codigo}
                             </span>
-                            {idx === 0 && <span className="badge badge-info">Top-1</span>}
+                            {idx === 0 && (
+                              <span className="badge badge-info">Top-1</span>
+                            )}
                           </div>
-                          <div style={{ marginTop: 4, fontWeight: 600 }}>{cand.texto_breve}</div>
+                          <div style={{ marginTop: 4, fontWeight: 600 }}>
+                            {cand.texto_breve}
+                          </div>
                           {largoMaster && (
                             <div
                               style={{
@@ -655,10 +776,96 @@ export default function BomUploadPage() {
                       </div>
 
                       <div className="grid-2" style={{ gap: 10 }}>
-                        <ScoreBar label="Semántico" value={cand.semantic_score} accent="ai" />
-                        <ScoreBar label="Compatibilidad técnica" value={cand.attribute_score} />
-                        <ScoreBar label="Reranking" value={cand.rerank_score} accent="primary" />
-                        <ScoreBar label="Score final" value={cand.final_score} />
+                        <ScoreBar
+                          label="Semántico"
+                          value={cand.semantic_score}
+                          accent="ai"
+                        />
+                        <ScoreBar
+                          label="Compatibilidad técnica"
+                          value={cand.attribute_score}
+                        />
+                        <ScoreBar
+                          label="Reranking"
+                          value={cand.rerank_score}
+                          accent="primary"
+                        />
+                        <ScoreBar
+                          label="Score final"
+                          value={cand.final_score}
+                        />
+                      </div>
+
+                      {/* Datos económicos: Mín / Prom / Máx */}
+                      <div
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+                          gap: 8,
+                          fontSize: 12,
+                        }}
+                      >
+                        <div
+                          className="panel-elevated"
+                          style={{ padding: "6px 10px" }}
+                        >
+                          <div
+                            style={{ fontSize: 10, color: "var(--text-muted)" }}
+                          >
+                            COSTO MÍN.
+                          </div>
+                          <div
+                            className="mono"
+                            style={{
+                              fontWeight: 600,
+                              color: "var(--status-success)",
+                            }}
+                          >
+                            {fmt(p?.referencia_familia?.precio_min_familia)}
+                          </div>
+                        </div>
+                        <div
+                          className="panel-elevated"
+                          style={{ padding: "6px 10px" }}
+                        >
+                          <div
+                            style={{ fontSize: 10, color: "var(--text-muted)" }}
+                          >
+                            COSTO PROM.
+                          </div>
+                          <div
+                            className="mono"
+                            style={{
+                              fontWeight: 600,
+                              color: "var(--accent-primary)",
+                            }}
+                          >
+                            {fmt(
+                              p?.precio_promedio ??
+                                p?.precio_sugerido ??
+                                p?.referencia_familia?.precio_mediano_familia
+                            )}
+                          </div>
+                        </div>
+                        <div
+                          className="panel-elevated"
+                          style={{ padding: "6px 10px" }}
+                        >
+                          <div
+                            style={{ fontSize: 10, color: "var(--text-muted)" }}
+                          >
+                            COSTO MÁX.
+                          </div>
+                          <div
+                            className="mono"
+                            style={{
+                              fontWeight: 600,
+                              color: "var(--status-warning)",
+                            }}
+                          >
+                            {fmt(p?.referencia_familia?.precio_max_familia)}
+                          </div>
+                        </div>
                       </div>
 
                       <div
@@ -672,7 +879,7 @@ export default function BomUploadPage() {
                           paddingTop: 10,
                         }}
                       >
-                        <PricingBadge pricing={cand.pricing_info} />
+                        <PricingBadge pricing={p} />
                         <button
                           type="button"
                           className="btn btn-success btn-sm"
@@ -680,15 +887,19 @@ export default function BomUploadPage() {
                             setDecisionIntent({
                               mode: idx === 0 ? "ACCEPT" : "CORRECT",
                               queryTexto: singleResult.consulta,
-                              categoriaSugerida: singleResult.categoria_identificada,
-                              atributosSugeridos: singleResult.atributos_extraidos ?? {},
+                              categoriaSugerida:
+                                singleResult.categoria_identificada,
+                              atributosSugeridos:
+                                singleResult.atributos_extraidos ?? {},
                               topCandidate: singleResult.resultados[0] ?? null,
                               selectedCandidate: cand,
                             })
                           }
                         >
                           <Check size={14} />
-                          {idx === 0 ? "Aceptar candidato" : "Seleccionar corrección"}
+                          {idx === 0
+                            ? "Aceptar candidato"
+                            : "Seleccionar corrección"}
                         </button>
                       </div>
                     </div>
@@ -704,7 +915,8 @@ export default function BomUploadPage() {
                         mode: "NEW_MATERIAL",
                         queryTexto: singleResult.consulta,
                         categoriaSugerida: singleResult.categoria_identificada,
-                        atributosSugeridos: singleResult.atributos_extraidos ?? {},
+                        atributosSugeridos:
+                          singleResult.atributos_extraidos ?? {},
                         topCandidate: singleResult.resultados[0] ?? null,
                         selectedCandidate: null,
                       })
@@ -724,7 +936,10 @@ export default function BomUploadPage() {
       {mode === "bulk" && (
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
           <section className="panel">
-            <form onSubmit={handleUploadBom} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <form
+              onSubmit={handleUploadBom}
+              style={{ display: "flex", flexDirection: "column", gap: 12 }}
+            >
               <div
                 className={`dropzone ${dragging ? "dragging" : ""}`}
                 onClick={() => fileInputRef.current?.click()}
@@ -739,11 +954,23 @@ export default function BomUploadPage() {
                   validateAndSelectFile(e.dataTransfer.files?.[0] ?? null);
                 }}
               >
-                <Upload size={26} color="var(--accent-primary)" style={{ marginBottom: 8 }} />
+                <Upload
+                  size={26}
+                  color="var(--accent-primary)"
+                  style={{ marginBottom: 8 }}
+                />
                 <div style={{ fontWeight: 600 }}>
-                  {file ? file.name : "Arrastra tu archivo Excel BOM o haz clic para seleccionarlo"}
+                  {file
+                    ? file.name
+                    : "Arrastra tu archivo Excel BOM o haz clic para seleccionarlo"}
                 </div>
-                <div style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 4 }}>
+                <div
+                  style={{
+                    fontSize: 12,
+                    color: "var(--text-secondary)",
+                    marginTop: 4,
+                  }}
+                >
                   Formatos soportados: .xlsx, .xls ·{" "}
                   {file
                     ? `${(file.size / 1024).toFixed(1)} KB`
@@ -754,11 +981,20 @@ export default function BomUploadPage() {
                   type="file"
                   accept=".xlsx,.xls"
                   hidden
-                  onChange={(e) => validateAndSelectFile(e.target.files?.[0] ?? null)}
+                  onChange={(e) =>
+                    validateAndSelectFile(e.target.files?.[0] ?? null)
+                  }
                 />
               </div>
 
-              <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  flexWrap: "wrap",
+                  gap: 10,
+                }}
+              >
                 <button
                   type="button"
                   className="btn btn-secondary"
@@ -776,10 +1012,16 @@ export default function BomUploadPage() {
                       onClick={handleExportResults}
                     >
                       <Download size={15} />
-                      {exporting ? "Generando Excel..." : "Exportar resultados (.xlsx)"}
+                      {exporting
+                        ? "Generando Excel..."
+                        : "Exportar resultados (.xlsx)"}
                     </button>
                   )}
-                  <button type="submit" className="btn btn-primary" disabled={!file || bulkLoading}>
+                  <button
+                    type="submit"
+                    className="btn btn-primary"
+                    disabled={!file || bulkLoading}
+                  >
                     <FileSpreadsheet size={15} />
                     {bulkLoading ? "Procesando BOM..." : "Procesar BOM"}
                   </button>
@@ -845,7 +1087,7 @@ export default function BomUploadPage() {
               </div>
 
               <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                Ejecutando búsqueda híbrida, extracción técnica y reranking en segundo plano...
+                Ejecutando búsqueda segundo plano...
               </div>
             </div>
           )}
@@ -854,22 +1096,35 @@ export default function BomUploadPage() {
             <>
               <div className="grid-metrics">
                 <div className="panel">
-                  <div style={{ fontSize: 11, color: "var(--text-muted)" }}>SESIÓN / ARCHIVO</div>
+                  <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                    SESIÓN / ARCHIVO
+                  </div>
                   <div style={{ fontWeight: 600, marginTop: 4 }}>
                     #{sessionId} · {sessionFilename ?? "BOM"}
                   </div>
                 </div>
                 <div className="panel">
-                  <div style={{ fontSize: 11, color: "var(--text-muted)" }}>TOTAL ÍTEMS</div>
-                  <div className="mono" style={{ fontSize: 22, fontWeight: 700 }}>
+                  <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                    TOTAL ÍTEMS
+                  </div>
+                  <div
+                    className="mono"
+                    style={{ fontSize: 22, fontWeight: 700 }}
+                  >
                     {bomItems.length}
                   </div>
                 </div>
                 <div className="panel">
-                  <div style={{ fontSize: 11, color: "var(--text-muted)" }}>PENDIENTES</div>
+                  <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                    PENDIENTES
+                  </div>
                   <div
                     className="mono"
-                    style={{ fontSize: 22, fontWeight: 700, color: "var(--status-warning)" }}
+                    style={{
+                      fontSize: 22,
+                      fontWeight: 700,
+                      color: "var(--status-warning)",
+                    }}
                   >
                     {pendingCount}
                   </div>
@@ -880,10 +1135,16 @@ export default function BomUploadPage() {
                   </div>
                   <div
                     className="mono"
-                    style={{ fontSize: 22, fontWeight: 700, color: "var(--status-success)" }}
+                    style={{
+                      fontSize: 22,
+                      fontWeight: 700,
+                      color: "var(--status-success)",
+                    }}
                   >
                     {matchedCount} /{" "}
-                    <span style={{ color: "var(--status-danger)" }}>{newCodeCount}</span>
+                    <span style={{ color: "var(--status-danger)" }}>
+                      {newCodeCount}
+                    </span>
                   </div>
                 </div>
               </div>
@@ -912,7 +1173,10 @@ export default function BomUploadPage() {
               )}
 
               <div className="panel" style={{ padding: 0, overflow: "hidden" }}>
-                <div className="table-wrap" style={{ border: "none", borderRadius: 0 }}>
+                <div
+                  className="table-wrap"
+                  style={{ border: "none", borderRadius: 0 }}
+                >
                   <table className="data-table">
                     <thead>
                       <tr>
@@ -927,20 +1191,34 @@ export default function BomUploadPage() {
                     </thead>
                     <tbody>
                       {bomItems.map((item) => {
-                        const idx = candidateIndexMap[item.matching_item_id] ?? 0;
+                        const idx =
+                          candidateIndexMap[item.matching_item_id] ?? 0;
                         const currentCand = item.candidates[idx] ?? null;
                         const hasNext = idx + 1 < item.candidates.length;
                         const meta = bomTemplateMeta[String(item.item_id)];
-                        const bomLargo = cleanTextoLargo(meta?.descripcion_larga);
-                        const masterLargo = cleanTextoLargo(currentCand?.texto_largo);
+                        const bomLargo = cleanTextoLargo(
+                          meta?.descripcion_larga
+                        );
+                        const masterLargo = cleanTextoLargo(
+                          currentCand?.texto_largo
+                        );
 
                         return (
                           <tr key={item.matching_item_id}>
-                            <td className="mono" style={{ verticalAlign: "top" }}>
+                            <td
+                              className="mono"
+                              style={{ verticalAlign: "top" }}
+                            >
                               #{item.item_id}
                             </td>
                             <td style={{ maxWidth: 320, verticalAlign: "top" }}>
-                              <div style={{ fontWeight: 600, fontSize: 13, lineHeight: 1.35 }}>
+                              <div
+                                style={{
+                                  fontWeight: 600,
+                                  fontSize: 13,
+                                  lineHeight: 1.35,
+                                }}
+                              >
                                 {meta?.descripcion_corta || item.input_text}
                               </div>
                               {bomLargo && (
@@ -951,7 +1229,8 @@ export default function BomUploadPage() {
                                     marginTop: 4,
                                     lineHeight: 1.4,
                                     whiteSpace: "pre-wrap",
-                                    borderLeft: "2px solid var(--border-subtle)",
+                                    borderLeft:
+                                      "2px solid var(--border-subtle)",
                                     paddingLeft: 8,
                                   }}
                                 >
@@ -974,10 +1253,20 @@ export default function BomUploadPage() {
                             <td style={{ maxWidth: 340, verticalAlign: "top" }}>
                               {currentCand ? (
                                 <>
-                                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                                  <div
+                                    style={{
+                                      display: "flex",
+                                      alignItems: "center",
+                                      gap: 6,
+                                      flexWrap: "wrap",
+                                    }}
+                                  >
                                     <span
                                       className="mono"
-                                      style={{ color: "var(--accent-primary)", fontWeight: 700 }}
+                                      style={{
+                                        color: "var(--accent-primary)",
+                                        fontWeight: 700,
+                                      }}
                                     >
                                       {currentCand.codigo}
                                     </span>
@@ -1004,7 +1293,8 @@ export default function BomUploadPage() {
                                         marginTop: 4,
                                         lineHeight: 1.4,
                                         whiteSpace: "pre-wrap",
-                                        borderLeft: "2px solid var(--border-subtle)",
+                                        borderLeft:
+                                          "2px solid var(--border-subtle)",
                                         paddingLeft: 8,
                                       }}
                                     >
@@ -1013,7 +1303,9 @@ export default function BomUploadPage() {
                                   )}
                                 </>
                               ) : (
-                                <span style={{ color: "var(--text-muted)" }}>Sin candidatos</span>
+                                <span style={{ color: "var(--text-muted)" }}>
+                                  Sin candidatos
+                                </span>
                               )}
                             </td>
                             <td
@@ -1027,20 +1319,33 @@ export default function BomUploadPage() {
                                     : "var(--status-warning)",
                               }}
                             >
-                              {currentCand ? currentCand.final_score.toFixed(3) : "—"}
+                              {currentCand
+                                ? currentCand.final_score.toFixed(3)
+                                : "—"}
                             </td>
                             <td style={{ verticalAlign: "top" }}>
                               {currentCand ? (
-                                <PricingBadge pricing={currentCand.pricing_info} compact />
+                                <PricingBadge
+                                  pricing={currentCand.pricing_info}
+                                  compact
+                                />
                               ) : (
                                 "—"
                               )}
                             </td>
                             <td style={{ verticalAlign: "top" }}>
-                              <DecisionStatusBadge status={item.estado_decision} />
+                              <DecisionStatusBadge
+                                status={item.estado_decision}
+                              />
                             </td>
                             <td style={{ verticalAlign: "top" }}>
-                              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                              <div
+                                style={{
+                                  display: "flex",
+                                  gap: 6,
+                                  flexWrap: "wrap",
+                                }}
+                              >
                                 <button
                                   type="button"
                                   className="btn btn-secondary btn-sm"
@@ -1063,7 +1368,11 @@ export default function BomUploadPage() {
                                     type="button"
                                     className="btn btn-success btn-sm"
                                     onClick={() =>
-                                      openDecisionForCandidate(item, currentCand, idx === 0)
+                                      openDecisionForCandidate(
+                                        item,
+                                        currentCand,
+                                        idx === 0
+                                      )
                                     }
                                   >
                                     <Check size={13} />
@@ -1073,7 +1382,9 @@ export default function BomUploadPage() {
                                   <button
                                     type="button"
                                     className="btn btn-danger btn-sm"
-                                    onClick={() => openDecisionForNewMaterial(item)}
+                                    onClick={() =>
+                                      openDecisionForNewMaterial(item)
+                                    }
                                   >
                                     <PlusCircle size={13} />
                                     Nuevo

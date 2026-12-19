@@ -1,7 +1,6 @@
 // frontend/src/components/catalog/CatalogImportPanel.tsx
 import { useRef, useState } from "react";
 import { Download, FileSpreadsheet, Upload, X } from "lucide-react";
-import { catalogService } from "../../services/catalogService";
 import {
   downloadCatalogTemplateExcel,
   extractUniqueMaterials,
@@ -9,33 +8,39 @@ import {
   parseErpHistoryExcel,
   type UniqueMaterialPayload,
 } from "../../utils/erpExcelAdapter";
+import { useCatalogUpload } from "../../context/CatalogUploadContext";
 
 interface CatalogImportPanelProps {
   onImported: () => void;
   onClose: () => void;
 }
 
-const IMPORT_BATCH_SIZE = 100;
-
 export function CatalogImportPanel({ onImported, onClose }: CatalogImportPanelProps) {
+  const {
+    syncing,
+    progressPct,
+    progressText,
+    error: uploadError,
+    success: uploadSuccess,
+    startUpload,
+    clearMessages,
+  } = useCatalogUpload();
+
   const [sourceMode, setSourceMode] = useState<"erp" | "template">("template");
   const [file, setFile] = useState<File | null>(null);
   const [candidates, setCandidates] = useState<UniqueMaterialPayload[]>([]);
   const [parsing, setParsing] = useState(false);
-  const [syncing, setSyncing] = useState(false);
-  const [progressPct, setProgressPct] = useState<number>(0);
-  const [progressText, setProgressText] = useState<string>("");
-  const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const error = localError || uploadError;
+  const isUploadCompleted = !syncing && progressPct === 100;
 
   const resetFile = () => {
     setFile(null);
     setCandidates([]);
-    setProgressPct(0);
-    setProgressText("");
-    setError(null);
-    setSuccess(null);
+    setLocalError(null);
+    clearMessages();
   };
 
   const handleSelectFile = async (selected: File | null) => {
@@ -44,7 +49,7 @@ export function CatalogImportPanel({ onImported, onClose }: CatalogImportPanelPr
     if (!selected) return;
 
     if (!selected.name.toLowerCase().endsWith(".xlsx")) {
-      setError("Selecciona un archivo Excel válido (.xlsx).");
+      setLocalError("Selecciona un archivo Excel válido (.xlsx).");
       return;
     }
 
@@ -58,90 +63,16 @@ export function CatalogImportPanel({ onImported, onClose }: CatalogImportPanelPr
         setCandidates(templateRows);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "No se pudo leer el archivo Excel.");
+      setLocalError(err instanceof Error ? err.message : "No se pudo leer el archivo Excel.");
     } finally {
       setParsing(false);
     }
   };
 
-  const handleSyncOnlyNew = async () => {
+  const handleSyncOnlyNew = () => {
     if (candidates.length === 0) return;
-    setSyncing(true);
-    setError(null);
-    setSuccess(null);
-    setProgressPct(0);
-    setProgressText("Verificando códigos existentes en el catálogo...");
-
-    let totalCreated = 0;
-    let processed = 0;
-
-    try {
-      // 1. Obtener códigos existentes en la BD
-      const existingCodes = new Set<string>();
-      let offset = 0;
-      const limit = 200;
-      while (true) {
-        const res = await catalogService.list({ limit, offset });
-        for (const m of res.results) {
-          existingCodes.add(String(m.codigo).trim().toUpperCase());
-        }
-        if (offset + res.results.length >= res.total || res.results.length === 0) {
-          break;
-        }
-        offset += limit;
-      }
-
-      // 2. Filtrar únicamente códigos que NO existen en BD
-      const onlyNew = candidates.filter(
-        (m) => !existingCodes.has(m.codigo.trim().toUpperCase())
-      );
-
-      if (onlyNew.length === 0) {
-        setProgressPct(100);
-        setProgressText("Validación completada.");
-        setSuccess(
-          `Sin cambios: los ${candidates.length} materiales únicos del archivo ya existen en el catálogo.`
-        );
-        return;
-      }
-
-      // 3. Subir por lotes (evita DATA_UPLOAD_MAX_MEMORY_SIZE y da progreso real)
-      const totalBatches = Math.ceil(onlyNew.length / IMPORT_BATCH_SIZE);
-      for (let i = 0; i < totalBatches; i++) {
-        const start = i * IMPORT_BATCH_SIZE;
-        const chunk = onlyNew.slice(start, start + IMPORT_BATCH_SIZE);
-
-        setProgressText(
-          `Cargando lote ${i + 1} de ${totalBatches} (${processed} / ${onlyNew.length} nuevos)...`
-        );
-
-        const res = await catalogService.bulkCreate(chunk);
-        totalCreated += res.total_created;
-        processed += chunk.length;
-
-        const pct = Math.round((processed / onlyNew.length) * 100);
-        setProgressPct(pct);
-      }
-
-      setProgressText(`Carga finalizada: ${totalCreated} materiales creados.`);
-      setSuccess(
-        `Catálogo actualizado: ${totalCreated} materiales nuevos creados (${
-          candidates.length - onlyNew.length
-        } ya existían).`
-      );
-      onImported();
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? `Error tras procesar ${processed} registros: ${err.message}`
-          : `Error cargando materiales al catálogo (procesados: ${processed}).`
-      );
-      if (totalCreated > 0) {
-        onImported();
-      }
-    } finally {
-      setSyncing(false);
-    }
+    setLocalError(null);
+    startUpload(candidates, onImported);
   };
 
   return (
@@ -175,7 +106,7 @@ export function CatalogImportPanel({ onImported, onClose }: CatalogImportPanelPr
       </div>
 
       {error && <div className="alert alert-error">{error}</div>}
-      {success && <div className="alert alert-success">{success}</div>}
+      {uploadSuccess && <div className="alert alert-success">{uploadSuccess}</div>}
 
       <div className="dropzone" onClick={() => inputRef.current?.click()}>
         <Upload size={22} color="var(--accent-primary)" style={{ marginBottom: 6 }} />
@@ -202,7 +133,7 @@ export function CatalogImportPanel({ onImported, onClose }: CatalogImportPanelPr
         />
       </div>
 
-      {(syncing || progressPct > 0) && (
+      {syncing && (
         <div
           style={{
             display: "flex",
@@ -270,12 +201,14 @@ export function CatalogImportPanel({ onImported, onClose }: CatalogImportPanelPr
         <button
           type="button"
           className="btn btn-primary"
-          disabled={candidates.length === 0 || syncing || parsing}
+          disabled={candidates.length === 0 || syncing || parsing || isUploadCompleted}
           onClick={handleSyncOnlyNew}
         >
           <Upload size={14} />
           {syncing
             ? `Cargando (${progressPct}%)...`
+            : isUploadCompleted
+            ? "Carga completada (100%)"
             : `Cargar solo nuevos (${candidates.length} únicos)`}
         </button>
       </div>
