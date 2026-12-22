@@ -2,6 +2,7 @@
 import React, { useEffect, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import {
+  Activity,
   BookOpen,
   Boxes,
   DollarSign,
@@ -30,6 +31,10 @@ const ROUTE_META: Record<string, NavMeta> = {
   "/bom": {
     title: "Matching Inteligente BOM",
     description: "Asistencia a la decisión técnica en modo individual y masivo",
+  },
+  "/experiments": {
+    title: "Laboratorio de Estrategias IA",
+    description: "Comparativa Embudo Híbrido vs. Qwen Directo, latencia por etapa, RAM y CPU",
   },
   "/sesiones": {
     title: "Historial de Sesiones",
@@ -112,6 +117,10 @@ export const MainLayout: React.FC<{ children: React.ReactNode }> = ({
           <NavLink to="/bom" className="nav-link" onClick={closeSidebar}>
             <Sparkles size={17} />
             Matching BOM
+          </NavLink>
+          <NavLink to="/experiments" className="nav-link" onClick={closeSidebar}>
+            <Activity size={17} />
+            Laboratorio IA
           </NavLink>
           <NavLink to="/sesiones" className="nav-link" onClick={closeSidebar}>
             <History size={17} />

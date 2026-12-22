@@ -76,4 +76,15 @@ export const catalogService = {
       method: "POST",
     });
   },
+
+  checkExistingCodes(codes: string[]) {
+    return apiRequest<{
+      existing_codes: string[];
+      total_checked: number;
+      total_existing: number;
+    }>("/catalog/check-existing/", {
+      method: "POST",
+      body: JSON.stringify({ codes }),
+    });
+  },
 };

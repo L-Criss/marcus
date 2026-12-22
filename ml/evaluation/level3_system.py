@@ -10,12 +10,13 @@ def evaluate_full_system(
     samples: List[Dict[str, Any]],
     api_base_url: str = "http://localhost:8000",
     limit: int = 5,
+    strategy: str = "funnel_hybrid",
 ) -> Tuple[Dict[str, float], List[Dict[str, Any]]]:
     """
-    Formato esperado de cada fila JSONL:
+    Recibe una lista de filas con formato:
     {
       "raw_description": "VALVULA COMPUERTA 2\" CL150 RF",
-      "expected_codes": ["MAT-001"],
+      "expected_codes": ["2000045062"],
       "expect_new_code": false
     }
     """
@@ -32,8 +33,12 @@ def evaluate_full_system(
         try:
             resp = requests.post(
                 endpoint,
-                json={"raw_description": s["raw_description"], "limit": limit},
-                timeout=60,
+                json={
+                    "raw_description": s["raw_description"],
+                    "limit": limit,
+                    "strategy": strategy,
+                },
+                timeout=90,
             )
             lat_ms = (time.perf_counter() - t0) * 1000.0
             latencies.append(lat_ms)
@@ -58,6 +63,7 @@ def evaluate_full_system(
                 {
                     "query": s["raw_description"],
                     "session_id": payload.get("session_id"),
+                    "strategy": strategy,
                     "requiere_nuevo_codigo": is_new,
                     "top5": ranked_codes[:5],
                     "latency_ms": round(lat_ms, 2),

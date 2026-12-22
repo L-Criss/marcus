@@ -206,17 +206,24 @@ class RerankingPipeline:
             return []
 
         # Evaluar compatibilidad sin descartar candidatos por unidad ni por atributos ausentes
-        scored_pre: List[tuple[MaterialSearchResultDTO, float]] = []
-        for cand in candidates:
-            attr_score = self._compute_attribute_compatibility(
-                target_attributes, cand.atributos or {}
+        scored_pre = [
+            (
+                cand,
+                self._compute_attribute_compatibility(
+                    target_attributes, cand.atributos or {}
+                ),
             )
-            scored_pre.append((cand, attr_score))
+            for cand in candidates
+        ]
 
-        # Limitar a Top-20 para BGE-Reranker
+        # Pre-ordenar por similitud vectorial + compatibilidad antes del corte Top-20
+        scored_pre.sort(
+            key=lambda pair: (0.7 * pair[0].score_similitud + 0.3 * pair[1]),
+            reverse=True,
+        )
         shortlist = scored_pre[:20]
         candidate_texts = [
-            f"{c.texto_breve} | {c.texto_largo}".strip(" |")
+            f"{c.texto_breve} | {(c.texto_largo or '')[:400]}".strip(" |")
             if c.texto_largo
             else c.texto_breve
             for c, _ in shortlist

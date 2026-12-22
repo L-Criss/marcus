@@ -7,19 +7,74 @@ import type {
   SessionListResponse,
   SingleAnalyzeResponse,
 } from "../types/marcus";
+import type { MatchingStrategy } from "./experimentService";
+
+export interface BomFilterParams {
+  centroFilter?: string;
+  almacenFilter?: string;
+  incluirSinAlmacen?: boolean;
+  selectedRuleIds?: number[];
+}
 
 export const intelligenceService = {
-  analyzeSingle(rawDescription: string, limit = 10) {
+  analyzeSingle(
+    rawDescription: string,
+    limit = 10,
+    strategy: MatchingStrategy = "funnel_hybrid",
+    filters: BomFilterParams = {}
+  ) {
+    const payload: Record<string, unknown> = {
+      raw_description: rawDescription,
+      limit,
+      strategy,
+    };
+
+    if (filters.centroFilter?.trim()) {
+      payload.centro_filter = filters.centroFilter.trim();
+    }
+    if (filters.almacenFilter?.trim()) {
+      payload.almacen_filter = filters.almacenFilter.trim();
+    }
+    if (filters.incluirSinAlmacen !== undefined) {
+      payload.incluir_sin_almacen = filters.incluirSinAlmacen;
+    }
+    if (filters.selectedRuleIds?.length) {
+      payload.rule_ids = filters.selectedRuleIds;
+    }
+
     return apiRequest<SingleAnalyzeResponse>("/intelligence/analyze/", {
       method: "POST",
-      body: JSON.stringify({ raw_description: rawDescription, limit }),
+      body: JSON.stringify(payload),
       timeoutMs: 90000,
     });
   },
 
-  uploadBomExcel(file: File, forceAsync = false) {
+  uploadBomExcel(
+    file: File,
+    forceAsync = false,
+    strategy: MatchingStrategy = "funnel_hybrid",
+    filters: BomFilterParams = {}
+  ) {
     const formData = new FormData();
     formData.append("file", file);
+    formData.append("strategy", strategy);
+
+    if (filters.centroFilter?.trim()) {
+      formData.append("centro_filter", filters.centroFilter.trim());
+    }
+    if (filters.almacenFilter?.trim()) {
+      formData.append("almacen_filter", filters.almacenFilter.trim());
+    }
+    if (filters.incluirSinAlmacen !== undefined) {
+      formData.append(
+        "incluir_sin_almacen",
+        String(filters.incluirSinAlmacen)
+      );
+    }
+    if (filters.selectedRuleIds?.length) {
+      formData.append("rule_ids", JSON.stringify(filters.selectedRuleIds));
+    }
+
     const qs = forceAsync ? "?async=true" : "";
     return apiRequest<BulkBomSyncResponse | BulkBomAsyncResponse>(
       `/intelligence/bulk-excel/${qs}`,

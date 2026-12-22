@@ -22,6 +22,9 @@ ALLOWED_EXPERIMENTS = (
     "llm",
     "matching_pipeline",
     "full_system",
+    "strategy_comparison",
+    "reranker_finetuning",
+    "ner_finetuning",
 )
 
 """
@@ -116,3 +119,22 @@ class MarcusMLflowTracker:
         out = tmp_dir / filename
         out.write_text(json.dumps(data, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
         mlflow.log_artifact(str(out), artifact_path=artifact_path)
+
+    def list_runs(self, experiment_name: Optional[str] = None, max_results: int = 25) -> list[dict]:
+        experiments = (
+            [mlflow.get_experiment_by_name(experiment_name)]
+            if experiment_name
+            else [mlflow.get_experiment_by_name(n) for n in ALLOWED_EXPERIMENTS]
+        )
+        exp_ids = [e.experiment_id for e in experiments if e is not None]
+        if not exp_ids:
+            return []
+
+        df = mlflow.search_runs(
+            experiment_ids=exp_ids,
+            max_results=max_results,
+            order_by=["start_time DESC"],
+        )
+        if df.empty:
+            return []
+        return df.fillna("").to_dict(orient="records")

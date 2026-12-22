@@ -1,18 +1,52 @@
 # backend/apps/intelligence_service/api.py
+import json
 from typing import Any
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from rest_framework import status
+from django.conf import settings
+from django.db.models import Avg, Count, Q
+from apps.catalog_service.selectors import MaterialSelector
 from .dtos import PipelineInputDTO
 from .factories import IntelligenceFactory
 from .services.session_service import MatchingSessionService
-from django.conf import settings
 from .services.excel_parser import ExcelParserService
-from .models import MatchingSession, SessionType, SessionStatus
+from .models import MatchingSession, SessionType, SessionStatus, MatchingRunMetric
 from .tasks import process_bom_session_async
-from django.db.models import Count
-from apps.catalog_service.selectors import MaterialSelector
+
+ALLOWED_STRATEGIES = ("funnel_hybrid", "qwen_direct")
+
+
+def _extract_filter_params(data) -> dict:
+    centro = str(data.get("centro_filter") or "").strip() or None
+    almacen = str(data.get("almacen_filter") or "").strip() or None
+
+    raw_sin_alm = data.get("incluir_sin_almacen", True)
+    if isinstance(raw_sin_alm, str):
+        incluir_sin_almacen = raw_sin_alm.strip().lower() not in ("false", "0", "no")
+    else:
+        incluir_sin_almacen = bool(raw_sin_alm)
+
+    raw_rules = data.get("rule_ids")
+    rule_ids = None
+    if raw_rules is not None and raw_rules != "":
+        if isinstance(raw_rules, str):
+            try:
+                parsed = json.loads(raw_rules)
+                if isinstance(parsed, list):
+                    rule_ids = [int(x) for x in parsed]
+            except (ValueError, TypeError):
+                rule_ids = None
+        elif isinstance(raw_rules, list):
+            rule_ids = [int(x) for x in raw_rules]
+
+    return {
+        "centro_filter": centro,
+        "almacen_filter": almacen,
+        "incluir_sin_almacen": incluir_sin_almacen,
+        "rule_ids": rule_ids,
+    }
 
 
 class MaterialAnalysisAPI(APIView):
@@ -27,10 +61,19 @@ class MaterialAnalysisAPI(APIView):
         try:
             raw_desc = request.data.get("raw_description") or request.data.get("query")
             limit = int(request.data.get("limit", 10))
+            strategy = str(request.data.get("strategy", "funnel_hybrid")).strip()
+            if strategy not in ALLOWED_STRATEGIES:
+                return Response(
+                    {"error": f"Estrategia inválida '{strategy}'. Permitidas: {ALLOWED_STRATEGIES}"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             input_dto = PipelineInputDTO(raw_description=raw_desc, limit=limit)
+            filters = _extract_filter_params(request.data)
             payload = self.session_service.process_single_and_persist(
                 raw_description=input_dto.raw_description,
                 limit=input_dto.limit,
+                strategy=strategy,
+                **filters,
             )
             return Response(payload, status=status.HTTP_200_OK)
         except Exception as e:
@@ -38,7 +81,6 @@ class MaterialAnalysisAPI(APIView):
 
 
 class BulkBOMMatchAPI(APIView):
-    """Endpoint unificado (Opción B) para listas BOM en Excel (síncrono <=50 ítems, asíncrono >50)."""
     parser_classes = [MultiPartParser, FormParser]
 
     def __init__(self, **kwargs: Any):
@@ -54,6 +96,12 @@ class BulkBOMMatchAPI(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        strategy = str(request.data.get("strategy", "funnel_hybrid")).strip()
+        if strategy not in ALLOWED_STRATEGIES:
+            strategy = "funnel_hybrid"
+
+        filters = _extract_filter_params(request.data)
+
         try:
             file_bytes = file_obj.read()
             parsed_items = ExcelParserService.parse_bom_file(file_bytes)
@@ -66,7 +114,12 @@ class BulkBOMMatchAPI(APIView):
                     nombre_archivo=file_obj.name,
                     estado=SessionStatus.PROCESSING,
                 )
-                process_bom_session_async.delay(session.id, parsed_items)
+                process_bom_session_async.delay(
+                    session.id,
+                    parsed_items,
+                    strategy=strategy,
+                    **filters,
+                )
                 return Response(
                     {
                         "session_id": session.id,
@@ -81,6 +134,8 @@ class BulkBOMMatchAPI(APIView):
             payload = self.session_service.process_bom_excel_and_persist(
                 filename=file_obj.name,
                 file_bytes=file_bytes,
+                strategy=strategy,
+                **filters,
             )
             return Response(payload, status=status.HTTP_200_OK)
         except Exception as e:
@@ -88,8 +143,6 @@ class BulkBOMMatchAPI(APIView):
 
 
 class MatchingSessionDetailAPI(APIView):
-    """Permite recuperar una sesión BOM persistida para revisión del especialista."""
-
     def get(self, request, session_id: int) -> Response:
         try:
             session = MatchingSession.objects.prefetch_related("items__candidates").get(id=session_id)
@@ -152,8 +205,6 @@ class MatchingSessionDetailAPI(APIView):
 
 
 class MatchingSessionListAPI(APIView):
-    """Lista las sesiones de matching individuales y BOM Excel para el historial en React."""
-
     def get(self, request) -> Response:
         tipo = request.query_params.get("tipo")
         estado = request.query_params.get("estado")
@@ -188,3 +239,55 @@ class MatchingSessionListAPI(APIView):
             },
             status=status.HTTP_200_OK,
         )
+
+
+class StrategyCompareAPI(APIView):
+    parser_classes = [JSONParser]
+
+    def __init__(self, **kwargs: Any):
+        super().__init__(**kwargs)
+        orchestrator = IntelligenceFactory.build_orchestrator()
+        self.session_service = MatchingSessionService(orchestrator)
+
+    def post(self, request) -> Response:
+        raw_desc = (request.data.get("raw_description") or request.data.get("query") or "").strip()
+        if len(raw_desc) < 3:
+            return Response(
+                {"error": "Ingresa una descripción de al menos 3 caracteres."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        limit = int(request.data.get("limit", 5))
+        strategies = request.data.get("strategies") or list(ALLOWED_STRATEGIES)
+
+        comparison = {}
+        for strat in strategies:
+            if strat not in ALLOWED_STRATEGIES:
+                continue
+            comparison[strat] = self.session_service.process_single_and_persist(
+                raw_description=raw_desc,
+                limit=limit,
+                strategy=strat,
+            )
+
+        return Response(
+            {"raw_description": raw_desc, "strategies": comparison},
+            status=status.HTTP_200_OK,
+        )
+
+
+class MatchingMetricsSummaryAPI(APIView):
+    def get(self, request) -> Response:
+        rows = (
+            MatchingRunMetric.objects.values("strategy")
+            .annotate(
+                total_runs=Count("id"),
+                avg_latency_ms=Avg("total_latency_ms"),
+                avg_ram_delta_mb=Avg("ram_delta_mb"),
+                avg_cpu_percent=Avg("cpu_percent"),
+                cache_hits=Count("id", filter=Q(cache_hit=True)),
+                canonical_used=Count("id", filter=Q(canonical_filter_used=True)),
+                canonical_fallbacks=Count("id", filter=Q(canonical_fallback_used=True)),
+            )
+            .order_by("strategy")
+        )
+        return Response(list(rows), status=status.HTTP_200_OK)

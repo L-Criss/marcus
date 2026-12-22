@@ -128,7 +128,7 @@ models:
       runtime: "fastapi"
       image: null
       local_image: "marcus/gliner:multi-v2.1"
-      dockerfile: "infrastructure/docker/gliner/Dockerfile"
+      dockerfile: "infrastructure/docker/ai/gliner/Dockerfile"
       host: "gliner_ner"
       internal_port: 8000
       host_port: 8082
@@ -151,7 +151,7 @@ models:
       runtime: "fastapi"
       image: null
       local_image: "marcus/gliner:small-v2.1"
-      dockerfile: "infrastructure/docker/gliner/Dockerfile"
+      dockerfile: "infrastructure/docker/ai/gliner/Dockerfile"
       host: "gliner_ner"
       internal_port: 8000
       host_port: 8082
@@ -176,7 +176,7 @@ models:
       runtime: "ollama"
       image: null
       local_image: "marcus/ollama:qwen2.5-3b"
-      dockerfile: "infrastructure/docker/ollama/Dockerfile"
+      dockerfile: "infrastructure/docker/ai/ollama/Dockerfile"
       host: "ollama"
       internal_port: 11434
       host_port: 11434
@@ -201,7 +201,7 @@ models:
       runtime: "ollama"
       image: null
       local_image: "marcus/ollama:qwen2.5-1.5b"
-      dockerfile: "infrastructure/docker/ollama/Dockerfile"
+      dockerfile: "infrastructure/docker/ai/ollama/Dockerfile"
       host: "ollama"
       internal_port: 11434
       host_port: 11434

@@ -155,3 +155,45 @@ class EmbeddingResumeAPI(APIView):
             },
             status=status.HTTP_202_ACCEPTED,
         )
+
+
+class CheckExistingCodesAPI(APIView):
+    """Verifica qué códigos ya existen en el catálogo maestro antes de una carga masiva."""
+
+    def post(self, request) -> Response:
+        raw_codes = request.data.get("codes")
+        if raw_codes is None:
+            raw_codes = request.data.get("codigos", [])
+
+        if not isinstance(raw_codes, list):
+            return Response(
+                {"error": "Se requiere una lista en 'codes' o 'codigos'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        clean_codes = list(
+            {
+                str(c).upper().strip()
+                for c in raw_codes
+                if c is not None and str(c).strip()
+            }
+        )
+        if not clean_codes:
+            return Response(
+                {"existing_codes": [], "total_checked": 0, "total_existing": 0},
+                status=status.HTTP_200_OK,
+            )
+
+        existing = list(
+            Material.objects.filter(codigo__in=clean_codes).values_list(
+                "codigo", flat=True
+            )
+        )
+        return Response(
+            {
+                "existing_codes": sorted(existing),
+                "total_checked": len(clean_codes),
+                "total_existing": len(existing),
+            },
+            status=status.HTTP_200_OK,
+        )

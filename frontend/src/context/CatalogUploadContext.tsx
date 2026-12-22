@@ -45,20 +45,16 @@ export function CatalogUploadProvider({ children }: { children: React.ReactNode 
     let processed = 0;
 
     try {
-      // 1. Obtener códigos existentes en la BD
-      const existingCodes = new Set<string>();
-      let offset = 0;
-      const limit = 200;
-      while (true) {
-        const res = await catalogService.list({ limit, offset });
-        for (const m of res.results) {
-          existingCodes.add(String(m.codigo).trim().toUpperCase());
-        }
-        if (offset + res.results.length >= res.total || res.results.length === 0) {
-          break;
-        }
-        offset += limit;
-      }
+      // 1. Verificar códigos existentes en una sola consulta al backend
+      const codesToCheck = Array.from(
+        new Set(
+          candidates
+            .map((m) => String(m.codigo ?? "").trim().toUpperCase())
+            .filter(Boolean)
+        )
+      );
+      const existingResp = await catalogService.checkExistingCodes(codesToCheck);
+      const existingCodes = new Set(existingResp.existing_codes);
 
       // 2. Filtrar únicamente códigos que NO existen en BD
       const onlyNew = candidates.filter(

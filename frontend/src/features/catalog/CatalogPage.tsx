@@ -251,7 +251,7 @@ export default function CatalogPage() {
               {embStatus.pending} pendientes)
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-             
+              {!embStatus.is_running && (
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
@@ -260,7 +260,7 @@ export default function CatalogPage() {
                 >
                   {resumingEmbeddings ? "Reanudando..." : "Reanudar"}
                 </button>
-  
+              )}
               <span
                 className="mono"
                 style={{

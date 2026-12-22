@@ -73,3 +73,40 @@ class MatchingCandidate(models.Model):
     class Meta:
         db_table = "intelligence_matching_candidates"
         ordering = ["ranking"]
+
+class MatchingRunMetric(models.Model):
+    """Telemetría persistida por ejecución de matching (individual o ítem de lote)."""
+    session = models.ForeignKey(
+        MatchingSession,
+        on_delete=models.CASCADE,
+        related_name="run_metrics",
+        null=True,
+        blank=True,
+    )
+    item = models.ForeignKey(
+        MatchingItem,
+        on_delete=models.SET_NULL,
+        related_name="run_metrics",
+        null=True,
+        blank=True,
+    )
+    strategy = models.CharField(max_length=40, db_index=True, default="funnel_hybrid")
+    model_profile = models.JSONField(default=dict, blank=True)
+    context_signature = models.CharField(max_length=64, db_index=True, default="")
+    total_latency_ms = models.FloatField(default=0.0)
+    stage_timings_ms = models.JSONField(default=dict, blank=True)
+    ram_rss_mb = models.FloatField(default=0.0)
+    ram_delta_mb = models.FloatField(default=0.0)
+    cpu_percent = models.FloatField(default=0.0)
+    cache_hit = models.BooleanField(default=False)
+    canonical_filter_used = models.BooleanField(default=False)
+    canonical_fallback_used = models.BooleanField(default=False)
+    candidates_count = models.IntegerField(default=0)
+    fecha_creacion = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "intelligence_matching_run_metrics"
+        ordering = ["-fecha_creacion"]
+        indexes = [
+            models.Index(fields=["strategy", "-fecha_creacion"], name="idx_run_metric_strat_fecha"),
+        ]

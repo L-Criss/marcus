@@ -121,6 +121,17 @@ GLINER_API_URL = env('GLINER_API_URL', default='http://localhost:8082/extract')
 ML_HTTP_TIMEOUT_SECONDS = env.int('ML_HTTP_TIMEOUT_SECONDS', default=10)
 ML_BATCH_TIMEOUT_SECONDS = env.int('ML_BATCH_TIMEOUT_SECONDS', default=45)
 
+# --- Configuración LLM (Ollama / Qwen) ---
+OLLAMA_NUM_CTX = env.int("OLLAMA_NUM_CTX", default=2048)
+OLLAMA_NUM_PREDICT = env.int("OLLAMA_NUM_PREDICT", default=256)
+OLLAMA_KEEP_ALIVE = env.str("OLLAMA_KEEP_ALIVE", default="15m")
+OLLAMA_TEMPERATURE = env.float("OLLAMA_TEMPERATURE", default=0.0)
+
+# --- Umbrales de decisión diferenciados por estrategia ---
+MATCH_SCORE_THRESHOLDS = {
+    "funnel_hybrid": env.float("THRESHOLD_FUNNEL_HYBRID", default=0.72),
+    "qwen_direct": env.float("THRESHOLD_QWEN_DIRECT", default=0.65),
+}
 
 # variables de celery
 CELERY_BROKER_URL = env("CELERY_BROKER_URL", default=env("REDIS_URL", default="redis://localhost:6379/1"))

@@ -10,6 +10,7 @@ import SessionsPage from "../features/sessions/SessionsPage";
 import PricingPage from "../features/pricing/PricingPage";
 import LearningPage from "../features/learning/LearningPage";
 import KnowledgePage from "../features/knowledge/KnowledgePage";
+import StrategyLabPage from "../features/experiments/StrategyLabPage";
 
 export const AppRoutes: React.FC = () => (
   <Routes>
@@ -21,6 +22,8 @@ export const AppRoutes: React.FC = () => (
     <Route path="/pricing" element={<PricingPage />} />
     <Route path="/learning" element={<LearningPage />} />
     <Route path="/knowledge" element={<KnowledgePage />} />
+    <Route path="/experiments" element={<StrategyLabPage />} />
+
     <Route
       path="*"
       element={

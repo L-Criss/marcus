@@ -243,7 +243,14 @@ export function buildPricingCsvFile(rows: ErpHistoryRow[]): File {
 }
 
 // --- 5. Descargar Plantilla_BOM_MARCUS_ING.xlsx ---
-export async function downloadBomTemplateExcel() {
+export interface BusinessRuleColumn {
+  clave_columna: string;
+  nombre: string;
+}
+
+export async function downloadBomTemplateExcel(
+  selectedRules: BusinessRuleColumn[] = [{ clave_columna: "codigo_L", nombre: "Codigo L" }]
+) {
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet("BOM_ING");
 
@@ -251,7 +258,11 @@ export async function downloadBomTemplateExcel() {
     { header: "item_id", key: "item_id", width: 12 },
     { header: "descripcion_corta", key: "descripcion_corta", width: 38 },
     { header: "descripcion_larga", key: "descripcion_larga", width: 52 },
-    { header: "codigo_L", key: "codigo_L", width: 18 },
+    ...selectedRules.map((r) => ({
+      header: r.clave_columna,
+      key: r.clave_columna,
+      width: 20,
+    })),
     { header: "cantidad", key: "cantidad", width: 12 },
     { header: "unidad", key: "unidad", width: 12 },
   ];
@@ -266,16 +277,20 @@ export async function downloadBomTemplateExcel() {
   headerRow.alignment = { vertical: "middle", horizontal: "center" };
   headerRow.height = 24;
 
-  ws.addRow({
+  const sampleRow: Record<string, string | number> = {
     item_id: 1,
-    descripcion_corta: 'ESPARRAGO 5/8"X100MM A193-B7+ 2T A194-2H',
-    descripcion_larga: 'ESPARRAGO + 2T Ø 5/8" x 100MM ASTM A-193 Gr. B7 / ASTM A-194 Gr. 2H',
-    codigo_L: "",
-    cantidad: 100,
+    descripcion_corta: 'SOCKOLET SW. 3000LB, MSS-SP-97, MAT. AC. CARBONO, ASTM A-105, 2"x3/4"',
+    descripcion_larga: "",
+    cantidad: 10,
     unidad: "UND",
+  };
+  selectedRules.forEach((r) => {
+    sampleRow[r.clave_columna] = r.clave_columna === "codigo_L" ? "L-343-H2" : "";
   });
+  ws.addRow(sampleRow);
 
-  ws.autoFilter = "A1:F1";
+  const lastColLetter = ws.getColumn(ws.columns.length).letter;
+  ws.autoFilter = `A1:${lastColLetter}1`;
 
   const buffer = await wb.xlsx.writeBuffer();
   downloadBlob(

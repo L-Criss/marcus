@@ -5,6 +5,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Set, Tuple
 import numpy as np
+from django.db import close_old_connections
 
 from .metrics import recall_at_k, mrr_at_k, ndcg_at_k, precision_at_1
 
@@ -22,12 +23,13 @@ def _ensure_django() -> None:
 def evaluate_pipeline(
     samples: List[Dict[str, Any]],
     limit: int = 10,
+    strategy: str = "funnel_hybrid",
 ) -> Tuple[Dict[str, float], List[Dict[str, Any]]]:
     """
-    Formato esperado de cada fila JSONL:
+    Recibe una lista de filas con formato:
     {
       "raw_description": "VALVULA COMPUERTA 2\" CL150 RF ACERO CARBONO",
-      "expected_codes": ["MAT-001"]
+      "expected_codes": ["2000045062"]
     }
     """
     _ensure_django()
@@ -40,11 +42,12 @@ def evaluate_pipeline(
     details: List[Dict[str, Any]] = []
 
     for s in samples:
+        close_old_connections()
         expected: Set[str] = {str(c).upper().strip() for c in s.get("expected_codes", [])}
         dto = PipelineInputDTO(raw_description=s["raw_description"], limit=limit)
 
         t0 = time.perf_counter()
-        res = orchestrator.process_bom_description(dto)
+        res, telemetry = orchestrator.process_bom_description(dto, strategy=strategy)
         lat_ms = (time.perf_counter() - t0) * 1000.0
         latencies.append(lat_ms)
 
@@ -65,6 +68,8 @@ def evaluate_pipeline(
                 "expected": list(expected),
                 "top5": ranked_codes[:5],
                 "latency_ms": round(lat_ms, 2),
+                "cache_hit": bool(telemetry.get("cache_hit", False)),
+                "canonical_filter_used": bool(telemetry.get("canonical_filter_used", False)),
             }
         )
 

@@ -27,18 +27,15 @@ def _build_embedding_text(
     texto_breve_normalizado: str,
     texto_largo: Optional[str] = "",
     atributos: Optional[Dict[str, Any]] = None,
+    canonical_keys: Optional[List[str]] = None,
 ) -> str:
-    """Construye el texto enriquecido para BGE-M3 combinando Codigo_L, texto breve y texto largo."""
+    """Construye el texto enriquecido para embeddings incluyendo atributos canónicos configurados."""
     partes: List[str] = []
-    if atributos:
-        codigo_l = str(
-            atributos.get("codigo_L")
-            or atributos.get("codigo_l")
-            or atributos.get("Codigo_L")
-            or ""
-        ).strip()
-        if codigo_l:
-            partes.append(f"CODIGO_L: {codigo_l}")
+    if atributos and canonical_keys:
+        for key in canonical_keys:
+            val = str(atributos.get(f"{key}_canon") or atributos.get(key) or "").strip()
+            if val:
+                partes.append(f"{key.upper()}: {val}")
     if texto_breve_normalizado and texto_breve_normalizado.strip():
         partes.append(texto_breve_normalizado.strip())
     largo_limpio = _clean_texto_largo(texto_largo)

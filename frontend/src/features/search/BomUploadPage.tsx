@@ -1,19 +1,27 @@
 // frontend/src/features/search/BomUploadPage.tsx
 import React, { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import type { MatchingStrategy } from "../../services/experimentService";
 import {
   Check,
   Download,
   Eye,
   FileSpreadsheet,
+  Plus,
   PlusCircle,
   RefreshCw,
+  SlidersHorizontal,
   Sparkles,
+  Trash2,
   Upload,
 } from "lucide-react";
 import { intelligenceService } from "../../services/intelligenceService";
 import { learningService } from "../../services/learningService";
 import { pricingService } from "../../services/pricingService";
+import {
+  businessRulesService,
+  type BusinessRuleDTO,
+} from "../../services/businessRulesService";
 import {
   downloadBomTemplateExcel,
   exportMatchingResultsExcel,
@@ -57,7 +65,27 @@ export default function BomUploadPage() {
   const [almacenFilter, setAlmacenFilter] = useState("A008");
   const [incluirSinAlmacen, setIncluirSinAlmacen] = useState(true);
 
-  // Estado modo individual (unificado hasta 2000 caracteres)
+  // Top candidatos (por defecto 10)
+  const [topLimit, setTopLimit] = useState(10);
+
+  // Estrategia de matching (funnel_hybrid por defecto)
+  const [strategy, setStrategy] = useState<MatchingStrategy>("funnel_hybrid");
+
+  // Reglas de negocio (conectadas a /business-rules/)
+  const [showRulesPanel, setShowRulesPanel] = useState(false);
+  const [rules, setRules] = useState<BusinessRuleDTO[]>([]);
+  const [selectedRuleIds, setSelectedRuleIds] = useState<number[]>([]);
+  const [rulesLoading, setRulesLoading] = useState(false);
+  const [creatingRule, setCreatingRule] = useState(false);
+  const [newRuleName, setNewRuleName] = useState("");
+  const [newRuleKey, setNewRuleKey] = useState("");
+  const [newRuleDesc, setNewRuleDesc] = useState("");
+  const [newRuleRegex, setNewRuleRegex] = useState("");
+  const [newRuleMode, setNewRuleMode] = useState<"EXACT_CANONICAL" | "CONTAINS">(
+    "EXACT_CANONICAL"
+  );
+
+  // Estado modo individual
   const [descripcion, setDescripcion] = useState("");
   const [singleResult, setSingleResult] = useState<SingleAnalyzeResponse | null>(
     null
@@ -100,6 +128,26 @@ export default function BomUploadPage() {
   const [error, setError] = useState<string | null>(null);
   const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Cargar reglas de negocio al montar
+  const loadRules = async () => {
+    setRulesLoading(true);
+    try {
+      const list = await businessRulesService.listRules();
+      setRules(list);
+      setSelectedRuleIds(
+        list.filter((r) => r.activa_por_defecto).map((r) => r.id)
+      );
+    } catch {
+      // Si el endpoint no está disponible, no bloquea el flujo de matching
+    } finally {
+      setRulesLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadRules();
+  }, []);
 
   useEffect(() => {
     if (!initialSessionId) return;
@@ -146,6 +194,79 @@ export default function BomUploadPage() {
     return () => window.clearInterval(timer);
   }, [sessionStatus, totalQueuedItems, bomItems.length]);
 
+  const handleToggleRule = (ruleId: number) => {
+    setSelectedRuleIds((prev) =>
+      prev.includes(ruleId)
+        ? prev.filter((id) => id !== ruleId)
+        : [...prev, ruleId]
+    );
+  };
+
+  const handleCreateRule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const nombre = newRuleName.trim();
+    const clave_columna = newRuleKey.trim().replace(/\s+/g, "_");
+    if (!nombre || !clave_columna) {
+      setError("Completa el nombre y la clave de columna de la regla.");
+      return;
+    }
+    setCreatingRule(true);
+    setError(null);
+    setFeedbackBanner(null);
+    try {
+      const created = await businessRulesService.createRule({
+        nombre,
+        clave_columna,
+        descripcion_ia: newRuleDesc.trim(),
+        patron_regex_opcional: newRuleRegex.trim(),
+        modo_coincidencia: newRuleMode,
+        activa_por_defecto: true,
+      });
+      setRules((prev) => [...prev, created]);
+      setSelectedRuleIds((prev) => [...prev, created.id]);
+      setNewRuleName("");
+      setNewRuleKey("");
+      setNewRuleDesc("");
+      setNewRuleRegex("");
+      setFeedbackBanner(`Regla "${created.nombre}" creada y activada.`);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "No se pudo crear la regla de negocio."
+      );
+    } finally {
+      setCreatingRule(false);
+    }
+  };
+
+  const handleDeleteRule = async (ruleId: number, nombre: string) => {
+    setError(null);
+    try {
+      await businessRulesService.deleteRule(ruleId);
+      setRules((prev) => prev.filter((r) => r.id !== ruleId));
+      setSelectedRuleIds((prev) => prev.filter((id) => id !== ruleId));
+      setFeedbackBanner(`Regla "${nombre}" eliminada.`);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "No se pudo eliminar la regla de negocio."
+      );
+    }
+  };
+
+  const handleDownloadTemplate = () => {
+    const activeRules = rules
+      .filter((r) => selectedRuleIds.includes(r.id))
+      .map((r) => ({ clave_columna: r.clave_columna, nombre: r.nombre }));
+    downloadBomTemplateExcel(
+      activeRules.length > 0
+        ? activeRules
+        : [{ clave_columna: "codigo_L", nombre: "Codigo L" }]
+    );
+  };
+
   const loadSessionDetail = async (id: number) => {
     setBulkLoading(true);
     setError(null);
@@ -177,8 +298,12 @@ export default function BomUploadPage() {
     setFeedbackBanner(null);
     setPricingMap({});
     try {
-      const res = await intelligenceService.analyzeSingle(text, 10);
-      setSingleResult(res);
+      const res = await intelligenceService.analyzeSingle(text, topLimit, strategy, {
+        centroFilter,
+        almacenFilter,
+        incluirSinAlmacen,
+        selectedRuleIds,
+      });
 
       // Consultar métricas económicas actualizadas en paralelo
       const entries = await Promise.all(
@@ -245,7 +370,12 @@ export default function BomUploadPage() {
     setError(null);
     setFeedbackBanner(null);
     try {
-      const res = await intelligenceService.uploadBomExcel(file);
+      const res = await intelligenceService.uploadBomExcel(file, false, strategy, {
+        centroFilter,
+        almacenFilter,
+        incluirSinAlmacen,
+        selectedRuleIds,
+      });
       if ("estado" in res && res.estado === "PROCESSING") {
         const asyncRes = res as BulkBomAsyncResponse;
         setSessionId(asyncRes.session_id);
@@ -499,7 +629,19 @@ export default function BomUploadPage() {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
-      {/* Barra de tabs y filtros de Centro / Almacén */}
+      <div style={{ width: 165 }}>
+            <label className="form-label">Estrategia</label>
+            <select
+              className="select"
+              value={strategy}
+              onChange={(e) => setStrategy(e.target.value as MatchingStrategy)}
+            >
+              <option value="funnel_hybrid">Embudo Híbrido</option>
+              <option value="qwen_direct">Qwen Directo</option>
+            </select>
+        </div>
+
+      {/* Barra de tabs, filtros de Centro / Almacén y botón Reglas de Negocio */}
       <div
         className="panel"
         style={{
@@ -577,8 +719,201 @@ export default function BomUploadPage() {
             />
             Incluir sin almacén
           </label>
+          <button
+            type="button"
+            className={`btn btn-sm ${
+              showRulesPanel ? "btn-primary" : "btn-secondary"
+            }`}
+            style={{ marginBottom: 2 }}
+            onClick={() => setShowRulesPanel((v) => !v)}
+          >
+            <SlidersHorizontal size={14} />
+            Reglas de negocio ({selectedRuleIds.length})
+          </button>
         </div>
       </div>
+
+      {/* Panel desplegable de Reglas de Negocio */}
+      {showRulesPanel && (
+        <section
+          className="panel"
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: 14,
+            borderColor: "rgba(56, 189, 248, 0.35)",
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: 8,
+            }}
+          >
+            <div>
+              <div style={{ fontWeight: 700, fontSize: 14 }}>
+                Reglas de Negocio activas
+              </div>
+              <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                Las reglas marcadas se incluyen como columnas en la plantilla
+                Excel BOM descargable.
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={loadRules}
+              disabled={rulesLoading}
+            >
+              <RefreshCw size={13} /> {rulesLoading ? "Cargando..." : "Recargar"}
+            </button>
+          </div>
+
+          {rules.length === 0 ? (
+            <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+              Aún no hay reglas de negocio registradas.
+            </div>
+          ) : (
+            <div
+              style={{
+                display: "flex",
+                flexWrap: "wrap",
+                gap: 8,
+              }}
+            >
+              {rules.map((r) => {
+                const checked = selectedRuleIds.includes(r.id);
+                return (
+                  <div
+                    key={r.id}
+                    className="panel-elevated"
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 8,
+                      padding: "6px 10px",
+                      fontSize: 12,
+                      borderColor: checked
+                        ? "rgba(56, 189, 248, 0.5)"
+                        : "var(--border-subtle)",
+                    }}
+                  >
+                    <label
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 6,
+                        cursor: "pointer",
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => handleToggleRule(r.id)}
+                      />
+                      <span style={{ fontWeight: 600 }}>{r.nombre}</span>
+                      <span className="badge badge-neutral mono">
+                        {r.clave_columna}
+                      </span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteRule(r.id, r.nombre)}
+                      title="Eliminar regla"
+                      style={{
+                        background: "transparent",
+                        border: "none",
+                        color: "var(--status-danger)",
+                        cursor: "pointer",
+                        padding: 2,
+                        display: "inline-flex",
+                      }}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <form
+            onSubmit={handleCreateRule}
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
+              gap: 8,
+              alignItems: "end",
+              borderTop: "1px solid var(--border-subtle)",
+              paddingTop: 12,
+            }}
+          >
+            <div>
+              <label className="form-label">Nombre de la regla</label>
+              <input
+                className="input"
+                value={newRuleName}
+                onChange={(e) => setNewRuleName(e.target.value)}
+                placeholder="Ej: Código L"
+              />
+            </div>
+            <div>
+              <label className="form-label">Clave de columna</label>
+              <input
+                className="input mono"
+                value={newRuleKey}
+                onChange={(e) => setNewRuleKey(e.target.value)}
+                placeholder="Ej: codigo_L"
+              />
+            </div>
+            <div>
+              <label className="form-label">Modo</label>
+              <select
+                className="select"
+                value={newRuleMode}
+                onChange={(e) =>
+                  setNewRuleMode(
+                    e.target.value as "EXACT_CANONICAL" | "CONTAINS"
+                  )
+                }
+              >
+                <option value="EXACT_CANONICAL">Exacto canónico</option>
+                <option value="CONTAINS">Contiene</option>
+              </select>
+            </div>
+            <div>
+              <label className="form-label">Regex opcional</label>
+              <input
+                className="input mono"
+                value={newRuleRegex}
+                onChange={(e) => setNewRuleRegex(e.target.value)}
+                placeholder="Ej: L-\d+-H\d+"
+              />
+            </div>
+            <div>
+              <label className="form-label">Descripción IA (opcional)</label>
+              <input
+                className="input"
+                value={newRuleDesc}
+                onChange={(e) => setNewRuleDesc(e.target.value)}
+                placeholder="Guía breve"
+              />
+            </div>
+            <button
+              type="submit"
+              className="btn btn-primary btn-sm"
+              disabled={creatingRule}
+              style={{ height: 38 }}
+            >
+              <Plus size={14} />
+              {creatingRule ? "Guardando..." : "Agregar regla"}
+            </button>
+          </form>
+        </section>
+      )}
 
       {error && <div className="alert alert-error">{error}</div>}
       {feedbackBanner && (
@@ -627,7 +962,40 @@ export default function BomUploadPage() {
                   style={{ resize: "vertical", minHeight: 96, lineHeight: 1.45 }}
                 />
               </div>
-              <div style={{ display: "flex", justifyContent: "flex-end" }}>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                  gap: 10,
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 8,
+                    fontSize: 12,
+                    color: "var(--text-secondary)",
+                  }}
+                >
+                  <label htmlFor="top-limit">Top candidatos:</label>
+                  <input
+                    id="top-limit"
+                    type="number"
+                    min={1}
+                    max={50}
+                    className="input mono"
+                    style={{ width: 72 }}
+                    value={topLimit}
+                    onChange={(e) =>
+                      setTopLimit(
+                        Math.max(1, Math.min(50, Number(e.target.value) || 10))
+                      )
+                    }
+                  />
+                </div>
                 <button
                   type="submit"
                   className="btn btn-primary"
@@ -998,7 +1366,7 @@ export default function BomUploadPage() {
                 <button
                   type="button"
                   className="btn btn-secondary"
-                  onClick={() => downloadBomTemplateExcel()}
+                  onClick={handleDownloadTemplate}
                 >
                   <Download size={15} />
                   Descargar Plantilla_BOM_MARCUS_ING.xlsx
@@ -1087,7 +1455,7 @@ export default function BomUploadPage() {
               </div>
 
               <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                Ejecutando búsqueda segundo plano...
+                Ejecutando búsqueda en segundo plano...
               </div>
             </div>
           )}

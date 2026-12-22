@@ -6,9 +6,11 @@ from .api import (
     BulkMaterialCreateAPI,
     EmbeddingStatusAPI,
     EmbeddingResumeAPI,
+    CheckExistingCodesAPI,
 )
 
 urlpatterns = [
+    path("check-existing/", CheckExistingCodesAPI.as_view(), name="material-check-existing"),
     path("materials/", MaterialListCreateAPI.as_view(), name="material-list-create"),
     path("materials/embeddings-status/", EmbeddingStatusAPI.as_view(), name="material-embeddings-status"),
     path("materials/embeddings-resume/", EmbeddingResumeAPI.as_view(), name="material-embeddings-resume"),

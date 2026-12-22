@@ -49,18 +49,36 @@ class IntelligenceCache:
         except Exception as exc:
             logger.debug("Error guardando embedding en caché: %s", str(exc))
 
-    def get_match_result(self, normalized_text: str, limit: int) -> Optional[Dict[str, Any]]:
+    
+    def get_match_result(
+        self,
+        normalized_text: str,
+        limit: int,
+        context_signature: str = "default",
+    ) -> Optional[Dict[str, Any]]:
         ver = self._get_version()
-        key = f"match:v{ver}:{limit}:{self._hash_text(normalized_text)}"
+        key = (
+            f"match:v{ver}:{context_signature}:"
+            f"{limit}:{self._hash_text(normalized_text)}"
+        )
         try:
             return cache.get(key)
         except Exception as exc:
             logger.debug("Cache miss/error en get_match_result: %s", str(exc))
             return None
 
-    def set_match_result(self, normalized_text: str, limit: int, payload: Dict[str, Any]) -> None:
+    def set_match_result(
+        self,
+        normalized_text: str,
+        limit: int,
+        payload: Dict[str, Any],
+        context_signature: str = "default",
+    ) -> None:
         ver = self._get_version()
-        key = f"match:v{ver}:{limit}:{self._hash_text(normalized_text)}"
+        key = (
+            f"match:v{ver}:{context_signature}:"
+            f"{limit}:{self._hash_text(normalized_text)}"
+        )
         try:
             cache.set(key, payload, timeout=self.MATCH_TTL)
         except Exception as exc:
